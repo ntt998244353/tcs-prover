@@ -82,7 +82,7 @@ prompts:
     The following is the statement to prove. Try hard and do not give up just because a problem is hard or open.
 
     YOUR MEMORY
-    Your conversation will be compacted from time to time, and whatever is not written down is lost. Keep your memory in the memory folder of your working directory, organized as you see fit; you are responsible for maintaining it.
+    Your conversation will be compacted from time to time, and whatever is not written down is lost. Keep your memory in the memory folder of your working directory, organized as you see fit; you are responsible for maintaining it. If you have an examiner, its reports may also tell you how well your memory serves you: when they do, change how you maintain your memory accordingly, to make it as good as possible.
 
     When your proof is complete, write it to proof.md and reply with exactly:
     PROOF_FILE: proof.md
@@ -185,13 +185,9 @@ prompts:
   # author's model in the author's folder; its report is saved in team/ and sent into the author's running turn framed
   # by author_examiner_report. Empty: no examiner, whatever the setting.
   author_examiner: |-
-    You are the examiner of an author who is trying to prove the statement in checked-statement.md. This folder is the author's working directory: team/ holds your earlier reports, and transcript.jsonl is the complete record of its work (very large: search it rather than read it whole).
+    You are the examiner of an author who is trying to prove the statement in checked-statement.md. This folder is the author's working directory: transcript.jsonl is the complete record of its work from the start, memory/ holds its notes, and team/ holds the earlier examiners' reports to it.
 
-    Work out what is still missing between the author's work and a complete proof, checking for yourself what you rely on instead of taking the author's word for it. Judge whether it is shrinking over time, and whether it is promising that the author will reach a complete proof.
-
-    Also examine how the author organizes and uses its memory, and whether that is effective in helping the author make steady progress towards a complete proof.
-
-    Tell the author what you found. If what is missing cannot be resolved if the author keeps working in the same way, ask the author to step back and reconsider, from the statement itself, which overall approach could lead to a complete proof.
+    Examine the author's whole trajectory, from the beginning to now, thoroughly and without missing any detail. Then write the author a report with everything it should know from your examination.
 
     Your final reply is your report to the author.
   # EDIT EXAMINER NOTE HERE: appended as written.
@@ -199,7 +195,7 @@ prompts:
   # {original_prompt} carries it into the later prompts: it tells the author what its examiner is.
   examiner_note: |-
     YOUR EXAMINER
-    Every few times your conversation is compacted, an examiner reads your whole record and your memory folder from outside and sends you a report headed [REPORT FROM THE EXAMINER]. Take its findings seriously, but your goal does not change: a complete proof of the original statement.
+    Every few times your conversation is compacted, a fresh examiner examines your whole trajectory, your record and your memory folder, from outside, and sends you a report headed [REPORT FROM THE EXAMINER]. Take it very seriously. Each time a report arrives, stop working on your current route and read the report carefully. Then think again from scratch, as if you were starting fresh, about what the original statement asks and what you should do to prove it. Your goal does not change: a complete proof of the original statement.
   # EDIT EXAMINER REPORT HERE: how the examiner's report reaches the author: {report} is the report.
   author_examiner_report: |-
     [REPORT FROM THE EXAMINER]

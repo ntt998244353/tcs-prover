@@ -161,14 +161,11 @@ running, the next compaction starts it. The count carries over a pause: the
 examiner's timeline (`team/timeline.md`) lists every compaction, and the job's
 next runner counts on from it. Each examination is a fresh conversation of the author's
 model in the author's folder, with the `author_examiner` text as its whole
-instruction (**Edit prompts → Author → Examiner instructions**): it works out
-what is still missing between the author's work and a complete proof, checking
-for itself what it relies on instead of taking the author's word for it, judges
-whether that is shrinking over time and whether the author looks likely to
-reach a complete proof, examines how the author organizes and uses its memory
-and whether that helps it make steady progress, and tells the author; if what
-is missing cannot be resolved by working the same way, it asks the author to
-step back and reconsider the overall approach. Its final reply is saved as
+instruction (**Edit prompts → Author → Examiner instructions**): it examines
+the author's whole trajectory, from the beginning to now (the transcript, the
+author's memory folder and the earlier reports), in whatever way it chooses,
+and writes the author a report with everything it should know. Its final reply
+is saved as
 `team/member-1/<k>-report.md` and sent into the author's running turn, framed
 by `author_examiner_report` (by default `[REPORT FROM THE EXAMINER]` and the
 report), the way a chat message is; the author goes on working with it, and the
@@ -178,8 +175,11 @@ both get it.
 The author is told of its examiner: while the job has one, the author's
 first prompt ends with the `examiner_note` text (**Edit prompts → Author →
 Examiner note**), which says that a report arrives under that heading every few
-compactions, that the author should take its findings seriously, and that its
-goal does not change: a complete proof of the original statement. The
+compactions, that the author should take it very seriously, that each time a
+report arrives it should stop working on its current route, read the report
+carefully and think again from scratch, as if starting fresh, about what the
+original statement asks and what it should do to prove it, and that its goal
+does not change: a complete proof of the original statement. The
 post-compaction re-anchor repeats the first prompt, so the note is fresh when a
 report arrives. **Examiner** 0, or an empty `author_examiner` text, runs the
 author without an examiner and without the note.
