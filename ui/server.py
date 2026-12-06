@@ -1986,6 +1986,11 @@ DEFAULT_GOAL_LOOP = "tcs"
 # saved an author_examiner text of its own.
 DEFAULT_EXAMINER_PERIOD = runtime.DEFAULT_EXAMINER_PERIOD
 MAX_EXAMINER_PERIOD = runtime.MAX_EXAMINER_PERIOD
+# The Workflow setting of a new job (the job setting workflowMode, runtime.WORKFLOW_MODES): "examiner", the author with
+# one examiner every examinerPeriod compactions; "rotation", the rotating examiners (workflow_runner.Rotation). A job
+# from before the setting has "examiner".
+DEFAULT_WORKFLOW_MODE = runtime.DEFAULT_WORKFLOW_MODE
+WORKFLOW_MODES = runtime.WORKFLOW_MODES
 LEGACY_GOAL_LOOP = "codex"
 # The texts a job runs with (its promptSet, by catalog name: prompt_catalog), saved at its start in its controller
 # folder and its run folder; every launch passes the controller's copy to the runner (--prompt-set-file).
@@ -2041,6 +2046,8 @@ def web_team_options(body, source=None):
         period = source.get("examinerPeriod", DEFAULT_EXAMINER_PERIOD)
     return {"goal_loop": body.get("goalLoop", source.get("goalLoop", DEFAULT_GOAL_LOOP)),
             "examiner_period": period,
+            # The Workflow setting: the request's, else the source job's, else the default.
+            "workflow_mode": body.get("workflowMode", source.get("workflowMode", DEFAULT_WORKFLOW_MODE)),
             "prompt_overrides": texts, "prompt_edits": edits, "legacy_team": legacy}
 
 
@@ -2143,8 +2150,10 @@ def saved_team_state(run_dir):
         edits = saved_prompt_edits(run_dir)
         if edits is not None:
             state["promptEdits"] = edits
-    # The Examiner setting (saved_examiner_period()).
+    # The Examiner setting (saved_examiner_period()) and the Workflow setting.
     state["examinerPeriod"] = saved_examiner_period(settings, texts)
+    state["workflowMode"] = (settings["workflowMode"] if settings.get("workflowMode") in WORKFLOW_MODES
+                             else DEFAULT_WORKFLOW_MODE)
     return state
 
 
@@ -2907,6 +2916,8 @@ def empty_state(trace=None, trace_version=0):
         "goalLoop": DEFAULT_GOAL_LOOP,
         # The Examiner setting (DEFAULT_EXAMINER_PERIOD): an examination every this many compactions; 0: none.
         "examinerPeriod": DEFAULT_EXAMINER_PERIOD,
+        # The Workflow setting (DEFAULT_WORKFLOW_MODE).
+        "workflowMode": DEFAULT_WORKFLOW_MODE,
         # The texts the job runs with, by Prompts-dialog name (PROMPT_SET_FILENAME), or None for a job from before.
         "promptSet": None,
         # Those of them the user edited (PROMPT_EDITS_FILENAME), which a rerun carries; None when the job saved none.
@@ -4023,7 +4034,7 @@ class App:
             "goalThreadId", "goalWorkspace", "goalResume", "authorSteerDelivered", "elapsedSeconds", "resumedAt",
             "authorRepairDelivered", "pendingReanchor", "relatedWorksPending", "folderBatch", "authorQuestion",
             "timeLimitHistory", "resumeQueuedAt",
-            "goalLoop", "legacyTeam", "apiWebSearch", "examinerPeriod",
+            "goalLoop", "legacyTeam", "apiWebSearch", "examinerPeriod", "workflowMode",
             "goals", "goalStartedAt", "newGoalPending",
         )
         # The solver rechecks historical settings while UI events persist
@@ -4749,12 +4760,13 @@ class App:
         retrieval_mode="live", retrieval_cutoff_utc="",
         workflow_stages=None,
         goal_loop=DEFAULT_GOAL_LOOP, prompt_overrides=None, prompt_edits=None,
-        legacy_team=False, examiner_period=DEFAULT_EXAMINER_PERIOD,
+        legacy_team=False, examiner_period=DEFAULT_EXAMINER_PERIOD, workflow_mode=DEFAULT_WORKFLOW_MODE,
     ):
         """Normalize and validate settings shared by both input modes.
 
         ``examiner_period`` is the Examiner setting (DEFAULT_EXAMINER_PERIOD): an examination of the proof author's
-        run every this many compactions of its conversation, 0 for no examiner.
+        run every this many compactions of its conversation, 0 for no examiner. ``workflow_mode`` is the Workflow
+        setting (WORKFLOW_MODES); the rotating examiners need a Codex author in a live run.
 
         ``goal_loop`` is who runs a Codex author's goal loop (runtime.GOAL_LOOPS; a web-cutoff job always records
         "codex": its audited configuration has no place for TCS Prover's server). ``legacy_team`` (a job made from a
@@ -4855,7 +4867,16 @@ class App:
         if goal_loop not in runtime.GOAL_LOOPS:
             raise ValueError("Choose TCS Prover or Codex as the goal loop.")
         examiner_period = checked_examiner_period(examiner_period)
+        if workflow_mode not in WORKFLOW_MODES:
+            raise ValueError("Choose the author with an examiner, or the rotating examiners, as the workflow.")
         historical = search_options["retrievalMode"] == "historical"
+        if workflow_mode == "rotation" and stages["author"]:
+            if providers.harness(role_models["author"]) != providers.CODEX:
+                raise ValueError("The rotating examiners need a Codex author for now: choose a Codex model for the "
+                                 "author, or the workflow with one examiner.")
+            if historical:
+                raise ValueError("The rotating examiners need a live run: turn the web search cutoff off, or choose "
+                                 "the workflow with one examiner.")
         if historical or legacy_team:
             goal_loop = LEGACY_GOAL_LOOP
         require_model_access(selected_models)
@@ -4874,6 +4895,7 @@ class App:
         return {
             "goalLoop": goal_loop,
             "examinerPeriod": examiner_period,
+            "workflowMode": workflow_mode,
             "legacyTeam": bool(legacy_team),
             "promptSet": prompt_set,
             "promptEdits": None if prompt_edits is False else job_prompt_edits(prompt_edits, defaults_texts),
@@ -5638,6 +5660,9 @@ class App:
         period = self.state.get("examinerPeriod")
         period = period if isinstance(period, int) and not isinstance(period, bool) else 0
         options.extend(["--set", f"examiner_period={period}"])
+        if self.state.get("workflowMode") == "rotation":
+            # The Workflow setting: the rotating examiners (workflow_runner.Rotation).
+            options.extend(["--set", 'workflow_mode="rotation"'])
         texts = self.state.get("promptSet")
         if isinstance(texts, dict):
             path = self._save_controlled(PROMPT_SET_FILENAME,
@@ -10588,6 +10613,9 @@ def restore_saved_app(app, *, owned=True):
             if isinstance(settings.get("examinerPeriod"), int) or isinstance(settings.get("examiner"), bool):
                 state["examinerPeriod"] = saved_examiner_period(settings, None)
                 persisted_settings.add("examinerPeriod")
+            # The Workflow setting (a job from before records none: the author with one examiner).
+            if settings.get("workflowMode") in WORKFLOW_MODES:
+                state["workflowMode"] = settings["workflowMode"]
             # Roles a restart already moved to their replacement keep their warning.
             if isinstance(settings.get("replacedRoles"), list):
                 replaced_roles.update(role for role in settings["replacedRoles"] if role in ROLES)

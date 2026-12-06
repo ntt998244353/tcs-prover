@@ -342,7 +342,31 @@ server add:
   (`team.compactions_since_examination()`). A saved job's period comes from
   `saved_examiner_period()`: its `examinerPeriod`, else its earlier
   `examiner` (true: 1, every compaction, as it ran; false: 0), else 1 only
-  with an `author_examiner` text of its own. An examination is a one-shot run
+  with an `author_examiner` text of its own.
+- **The rotating examiners** (the job setting `workflowMode` "rotation",
+  `--set workflow_mode="rotation"`; `workflow_runner.Rotation`, used by the goal
+  sessions in place of the Team). `Rotation.compacted()` counts every
+  compaction in `team/timeline.md` (`team.compactions_recorded()`, so a later
+  runner counts on) and runs `ROTATION_STEPS` from `ROTATION_START` every
+  `ROTATION_CYCLE`: the promise examination with `Team.examine_with()` and a
+  `FreshAuthor`, a second `workflow_runner.py` process started from the
+  runner's own command line without the options that name the author's folder,
+  conversation, pause file, time and stages (`FRESH_DROPPED_FLAGS`,
+  `FRESH_DROPPED_SETTINGS`), with the author stage only, no examiner, its own
+  folders `<controller>/fresh-author/<n>/{work,tmp}`, its events in
+  `work/transcript.jsonl`, its own exit file, the job's record and
+  `fresh_parent_pid` (its goal session pauses itself when that runner is gone);
+  state in `<controller>/fresh-author/state.json`. The decision pauses it
+  (its pause request file), copies its work to `team/fresh-author/` and runs
+  `rotation_decide`; `Rotation.take_reports()` reads `KEEP: …` from that
+  report. A switch is a report item with `switch` (thread, first instruction,
+  `prepare`): the Codex goal session ends its conversation and raises
+  `WorkflowPaused` with `retry={"switch": …}`, and `_goal_step` calls `prepare`
+  (`Rotation._take_over()`: the notes move) and relaunches resuming the fresh
+  author's thread with `cwd` the run folder (`thread/resume` takes it) and the
+  takeover message as its first turn, without the retry wait. `Rotation.close()`
+  pauses the fresh author at once; a new runner resumes it, or repeats a
+  decision that was under way. An examination is a one-shot run
   (`member_attempt()`) in the author's working folder: `codex exec --json`
   (persisted session, `exec fork` for a retry, `--disable multi_agent`,
   `--disable goals` and `-c agents.enabled=false`, `--ignore-user-config`,

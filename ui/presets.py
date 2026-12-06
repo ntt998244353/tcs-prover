@@ -70,7 +70,7 @@ ROLE_WORDS = {"review": "Reviewer", "author": "Author", "critic": "Critic", "wri
 SETTINGS = ("workflowStages", "reviewModel", "reviewEffort", "authorModel", "authorEffort", "authorSubagents",
             "criticModel", "criticEffort", "criticCount", "criticRounds", "writerModel", "writerEffort",
             "thinkingHours", "speedMode", "reasoningSummary", "retrievalMode", "retrievalCutoffUtc",
-            "examinerPeriod")
+            "examinerPeriod", "workflowMode")
 # What a preset keeps of each API model it names (from its catalog row): no key, no address.
 API_FIELDS = ("label", "model", "format", "sourceId", "sourceLabel")
 # Default settings: how the page names them, and their id in its list. The name always means them: it is never
@@ -131,6 +131,8 @@ def builtin_settings():
         "reasoningSummary": server.DEFAULT_REASONING_SUMMARY, "retrievalMode": "live", "retrievalCutoffUtc": "",
         # The Examiner setting: saved settings from before have none and load with the default.
         "examinerPeriod": server.DEFAULT_EXAMINER_PERIOD,
+        # The Workflow setting: saved settings from before have none and load with the default.
+        "workflowMode": server.DEFAULT_WORKFLOW_MODE,
     }
 
 
@@ -246,6 +248,10 @@ def valid_settings(values, *, stored=False):
             if stages[stage]:
                 raise PresetError(str(exc)) from None
     try:
+        if "workflowMode" in values:
+            if values["workflowMode"] not in server.WORKFLOW_MODES:
+                raise PresetError("Choose the author with an examiner, or the rotating examiners, as the workflow.")
+            settings["workflowMode"] = values["workflowMode"]
         if "speedMode" in values:
             if values["speedMode"] not in server.SPEEDS:
                 raise PresetError("Choose Standard or Fast speed.")

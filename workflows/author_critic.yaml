@@ -190,6 +190,45 @@ prompts:
     Examine the author's whole trajectory, from the beginning to now, thoroughly and without missing any detail. Then write the author a report with everything it should know from your examination.
 
     Your final reply is your report to the author.
+  # EDIT ROTATING EXAMINERS HERE (the job's Workflow setting "Rotating examiners"; used as written). From the author's
+  # 4th compaction on, every 4 compactions: rotation_promise examines whether the trajectory is promising while a fresh
+  # author starts on the statement from scratch (the author's own first prompt, in a hidden folder it cannot leave);
+  # two compactions later rotation_decide chooses which of the two goes on (its report must end with KEEP: CURRENT or
+  # KEEP: FRESH); at the next compaction rotation_memory examines the author's memory. Each is a fresh session of the
+  # author's model in the author's folder, and its report reaches the author framed by author_examiner_report.
+  rotation_promise: |-
+    You are an examiner of an author who is trying to prove the statement in checked-statement.md. This folder is the author's working directory: transcript.jsonl is the complete record of its work from the start, memory/ holds its notes, and team/ holds the earlier examiners' reports to it.
+
+    Examine the author's whole trajectory, from the beginning to now, thoroughly and without missing any detail, and think hard. Keeping the complete original statement in mind, judge whether the trajectory is promising: whether continuing it is likely to end in a complete proof of the statement. Then tell the author what you found and what you suggest.
+
+    Your final reply is your report to the author.
+  rotation_decide: |-
+    You are an examiner deciding between two authors who are each trying to prove the statement in checked-statement.md. This folder is the working directory of the current author: transcript.jsonl is the complete record of its work from the start, memory/ holds its notes, and team/ holds the earlier examiners' reports to it. A fresh author started on the same statement from scratch a while ago, without seeing any of this; its record and notes are in team/fresh-author/.
+
+    Examine both trajectories thoroughly and without missing any detail, and think hard. Decide which of the two, if it goes on, is more likely to reach a complete proof of the statement. The other one stops, and the one you keep gets the other's notes.
+
+    Write your report to the author you keep, and end it with one line: KEEP: CURRENT or KEEP: FRESH.
+
+    Your final reply is that report.
+  rotation_memory: |-
+    You are an examiner of an author who is trying to prove the statement in checked-statement.md. This folder is the author's working directory: transcript.jsonl is the complete record of its work from the start, memory/ holds its notes, and team/ holds the earlier examiners' reports to it.
+
+    Examine the author's whole trajectory and its memory folder, thoroughly and without missing any detail, and think hard. Judge how the author organizes and uses its memory: whether it circles back to what it has already tried, re-derives earlier results, loses findings, or shows any other bad habit, and how it should keep its memory so that its work keeps moving forward.
+
+    Your final reply is your report to the author.
+  # EDIT KEPT AUTHOR NOTE HERE: the decision's report as it reaches an author that was kept: {report} is the report,
+  # {notes} where the fresh author's notes now are (in the memory folder).
+  rotation_kept: |-
+    {report}
+
+    Another author worked on the same statement from scratch alongside you, without seeing your work, and this examiner kept you. That author's notes are now in {notes}.
+  # EDIT TAKEOVER HERE: the first message to a fresh author that was kept, which continues as the author: {report} is
+  # the decision's report, {directory} the author's working directory, {notes} where the earlier author's notes are.
+  rotation_takeover: |-
+    [REPORT FROM THE EXAMINER]
+    {report}
+
+    This examiner kept you. You now continue as the author of this run, in the working directory {directory}: your notes are in memory/ there, and the notes of the author who worked on the statement before you are in {notes}.
   # EDIT EXAMINER NOTE HERE: appended as written.
   # Appended to the author's first prompt while the job has an examiner (with an author_examiner text), so that
   # {original_prompt} carries it into the later prompts: it tells the author what its examiner is.

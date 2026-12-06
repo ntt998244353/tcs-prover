@@ -43,6 +43,7 @@ role's model and reasoning (see [Models and API connections](models.md)) and:
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | Parallel agents | 1 | 1 to 11: how many agents work at a time. 1: the author works alone. 2 or more: the author may also start subagents of its own, up to one fewer than this number at a time. See [the proof author](#the-author). |
+| Workflow | Author with an examiner | The author with one examiner every N compactions (the next row), or the [rotating examiners](#the-rotating-examiners) (Codex authors). |
 | Examiner: every N compactions | 4 | Every N compactions of the author's conversation, a fresh session of the author's model examines the whole run and reports to the author (see [The examiner](#the-examiner)). 0: no examiner. |
 | Independent critics | 3 | Fresh critics the critic starts on each proof version, 1 to 10. |
 | Maximum consecutive critic rounds | 2 | Edited passes in a row, 1 to 100; at the limit the latest repaired proof is accepted. |
@@ -186,6 +187,39 @@ author without an examiner and without the note.
 
 A job saved before this setting keeps what it ran with: with the earlier
 **Examiner** on, an examination at every compaction (1); with it off, none.
+
+### The rotating examiners
+
+**Workflow → Author with rotating examiners** (Codex authors in live runs)
+replaces the single examiner with three examiners and a fresh author, on a
+fixed cycle of the author's own compactions:
+
+- **4th compaction, and every 4 after:** an examiner judges whether the
+  trajectory is promising, keeping the whole statement in mind
+  (`rotation_promise`). At the same time a **fresh author** starts on the
+  statement from scratch: the author's own first prompt and settings, without
+  an examiner, in a hidden folder of the job's controller folder that it cannot
+  leave and that the author cannot read. The page does not show it.
+- **Two compactions later (the 6th, 10th, …):** the fresh author is paused, its
+  record and notes are copied to `team/fresh-author/`, and an examiner decides
+  which of the two, if it goes on, is more likely to reach a complete proof
+  (`rotation_decide`; its report ends with `KEEP: CURRENT` or `KEEP: FRESH`).
+  - **The author is kept:** it gets the report (`rotation_kept`), and the fresh
+    author's notes go to `memory/fresh-author-<n>/`.
+  - **The fresh author is kept:** the author's conversation ends; the fresh
+    author's notes become `memory/`, the earlier author's notes move to
+    `memory/earlier-author-<n>/`, its other files to `fresh-author-<n>-files/`,
+    and its conversation continues as the job's author, in the run folder, with
+    the report as its first message (`rotation_takeover`). The activity log says
+    *Author switched*; from then on it is the author.
+- **The next compaction (the 7th, 11th, …):** an examiner examines how the
+  author keeps and uses its memory (`rotation_memory`).
+
+Each examiner is a fresh session of the author's model in the author's folder,
+and its report reaches the author as the single examiner's does (it is listed
+under **Examiner reports**). A pause pauses the fresh author too, and Resume
+continues it. A Claude Code author or a web-cutoff run cannot use this
+workflow: the form says so when the job starts.
 
 ### The goal loop
 

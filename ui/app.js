@@ -135,7 +135,7 @@ const ui = {
   criticModelProvider: $("criticModelProvider"), writerModelProvider: $("writerModelProvider"),
   criticRounds: $("criticRounds"),
   criticCount: $("criticCount"),
-  parallelAgents: $("parallelAgents"), examinerPeriod: $("examinerPeriod"),
+  parallelAgents: $("parallelAgents"), examinerPeriod: $("examinerPeriod"), workflowMode: $("workflowMode"),
   thinkingHours: $("thinkingHours"),
   speedMode: $("speedMode"),
   reasoningSummary: $("reasoningSummary"),
@@ -3191,7 +3191,13 @@ function renderRunOverview() {
           : ` · ${state.authorSubagents + 1} parallel agents: up to ${state.authorSubagents} subagent${
             state.authorSubagents === 1 ? "" : "s"} of its own at a time`) : "Off"],
     // The author's examiner (the Examiner setting; a job that ran in coordinator mode had none of this kind).
-    ...(stages.author && !state.coordinatorJob && Number.isInteger(state.examinerPeriod)
+    // The author's workflow: the rotating examiners, or one examiner every N compactions (a job from before has the
+    // latter).
+    ...(stages.author && !state.coordinatorJob && state.workflowMode === "rotation"
+      ? [["Workflow", "Rotating examiners: from the 4th compaction, every 4 compactions, the trajectory's promise "
+        + "with a fresh author from scratch, two compactions later the decision which goes on, then the author's memory"]]
+      : []),
+    ...(stages.author && !state.coordinatorJob && state.workflowMode !== "rotation" && Number.isInteger(state.examinerPeriod)
       ? [["Examiner", state.examinerPeriod === 0 ? "Off"
         : state.examinerPeriod === 1 ? "Reports to the author after each compaction of its conversation"
           : `Reports to the author every ${state.examinerPeriod} compactions of its conversation`]] : []),
@@ -4620,6 +4626,9 @@ function render(next) {
       : state.workflow?.settings?.author_subagents?.default ?? 0) + 1;
     // The Examiner setting: an examination every N compactions (4 by default), 0 for none.
     ui.examinerPeriod.value = Number.isInteger(state.examinerPeriod) ? state.examinerPeriod : 4;
+    // The Workflow setting (a job from before has the author with an examiner).
+    ui.workflowMode.value = state.workflowMode === "rotation" ? "rotation" : "examiner";
+    if (typeof renderWorkflowMode === "function") renderWorkflowMode();
     ui.thinkingHours.value = state.thinkingHours ?? 0;
     restoreWorkflowStages(state);
     checkEdited();
@@ -4841,6 +4850,8 @@ function applyComposerSettings(source) {
   ui.parallelAgents.max = (subagents.maximum ?? 10) + 1;
   ui.examinerPeriod.value = Number.isInteger(source.examinerPeriod) ? source.examinerPeriod
     : source.examiner === false ? 0 : 4;
+  ui.workflowMode.value = source.workflowMode === "rotation" ? "rotation" : "examiner";
+  if (typeof renderWorkflowMode === "function") renderWorkflowMode();
   ui.thinkingHours.value = source.thinkingHours ?? 0;
   ui.thinkingHours.min = hours.minimum ?? 0;
   // No maximum: any positive number of hours is a valid limit.
@@ -6617,6 +6628,8 @@ function proofJobSettings() {
     authorSubagents: Number(ui.parallelAgents.value) - 1,
     // "5 · Examiner": an examination every this many compactions of the author's conversation, 0 for none.
     examinerPeriod: Number(ui.examinerPeriod.value),
+    // "5 · Workflow": the author with an examiner, or the rotating examiners.
+    workflowMode: ui.workflowMode.value === "rotation" ? "rotation" : "examiner",
     // The author's goal loop (selectedGoalLoop).
     ...(typeof selectedGoalLoop === "function" ? { goalLoop: selectedGoalLoop() } : {}),
     thinkingHours: Number(ui.thinkingHours.value),
@@ -6658,6 +6671,8 @@ function validateAuthorSubagents() {
 // The examiner's period must be a whole number in the field's range (0 to 100): Number() would send an empty field
 // as 0, no examiner. Checked, like Parallel agents, while the Author stage is on.
 function validateExaminerPeriod() {
+  // The rotating examiners have no period: the field is hidden and not checked.
+  if (ui.workflowMode?.value === "rotation") return true;
   const field = ui.examinerPeriod;
   const value = String(field.value ?? "").trim(), period = Number(value);
   const min = Number(field.min || 0), max = field.max ? Number(field.max) : 100;
@@ -7115,6 +7130,21 @@ for (const role of ["review", "author", "critic", "writer"]) {
   ui[`${role}Effort`].onchange = updateModelSummary;
 }
 ui.speedMode.onchange = updateModelSummary;
+// The Workflow menu shows the examination period only for the author with an examiner.
+function renderWorkflowMode() {
+  const rotation = ui.workflowMode.value === "rotation";
+  for (const id of ["examinerPeriod", "examinerPeriodHelp"]) {
+    const element = document.getElementById(id);
+    if (element) element.hidden = rotation;
+  }
+  const label = document.querySelector?.('label[for="examinerPeriod"]');
+  if (label) label.hidden = rotation;
+}
+ui.workflowMode.onchange = () => {
+  renderWorkflowMode();
+  updateModelSummary();
+};
+renderWorkflowMode();
 ui.reasoningSummary.onchange = updateModelSummary;
 ui.retrievalMode.onchange = () => {
   renderRetrievalSettings();
@@ -10654,7 +10684,8 @@ function presetSignature() {
   const number = (input) => (String(input.value).trim() === "" ? "" : Number(input.value));
   return JSON.stringify([selectedWorkflowStages(),
     ...["review", "author", "critic", "writer"].flatMap((role) => [ui[`${role}Model`].value, ui[`${role}Effort`].value]),
-    number(ui.parallelAgents), number(ui.examinerPeriod), number(ui.criticCount), number(ui.criticRounds),
+    number(ui.parallelAgents), number(ui.examinerPeriod), ui.workflowMode.value, number(ui.criticCount),
+    number(ui.criticRounds),
     number(ui.thinkingHours), ui.speedMode.value, ui.reasoningSummary.value, selectedRetrievalSettings()]);
 }
 
@@ -10690,7 +10721,8 @@ function presetNumberFields() {
     { key: "authorSubagents", field: ui.parallelAgents, stage: "author",
       problem: whole(ui.parallelAgents, "parallel agents") },
     { key: "examinerPeriod", field: ui.examinerPeriod, stage: "author",
-      problem: whole(ui.examinerPeriod, "compactions between examinations for the examiner (0: no examiner)") },
+      problem: ui.workflowMode?.value === "rotation" ? ""
+        : whole(ui.examinerPeriod, "compactions between examinations for the examiner (0: no examiner)") },
     { key: "criticCount", field: ui.criticCount, stage: "critic",
       problem: whole(ui.criticCount, "independent critics") },
     { key: "criticRounds", field: ui.criticRounds, stage: "critic", problem: whole(ui.criticRounds, "critic rounds") },

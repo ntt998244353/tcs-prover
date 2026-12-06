@@ -63,6 +63,20 @@ ENTRIES = (
      "report into the author's running turn. Empty: no examiner."),
     ("author_examiner_report", "Author", "Examiner report",
      "Frames the examiner's report as it reaches the author: {report} is the report."),
+    ("rotation_promise", "Author", "Rotating examiners: promise",
+     "Workflow Rotating examiners: the examiner that judges whether the author's trajectory is promising, at the "
+     "author's 4th compaction and every 4 compactions after, while a fresh author starts from scratch."),
+    ("rotation_decide", "Author", "Rotating examiners: decision",
+     "Workflow Rotating examiners: two compactions later, the examiner that decides whether the author or the fresh "
+     "author goes on; its report ends with KEEP: CURRENT or KEEP: FRESH."),
+    ("rotation_memory", "Author", "Rotating examiners: memory",
+     "Workflow Rotating examiners: at the next compaction, the examiner of the author's memory."),
+    ("rotation_kept", "Author", "Rotating examiners: author kept",
+     "The decision's report as it reaches an author that was kept: {report}, and {notes} where the fresh author's "
+     "notes now are."),
+    ("rotation_takeover", "Author", "Rotating examiners: fresh author takes over",
+     "The first message to a fresh author that was kept: {report}, {directory} its new working directory and {notes} "
+     "where the earlier author's notes are."),
     ("examiner_note", "Author", "Examiner note",
      "Appended to the author's first prompt while the job has an examiner: it tells the author what its examiner "
      "is and what to do with its reports."),

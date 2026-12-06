@@ -43,7 +43,8 @@ runs with. Its **Proof author** row ends with how the author works: *works
 alone* with **Parallel agents** 1, and with more *3 parallel agents: up to 2
 subagents of its own at a time*; the **Examiner** row below it says how often
 the author's examiner reports (*every 4 compactions of its conversation*), or
-*Off*.
+*Off*; a job with the [rotating examiners](workflow.md#the-rotating-examiners)
+has a **Workflow** row instead.
 
 A **Goal loop** row follows: *TCS Prover (editable texts; this job runs with the
 texts saved when it started)* or *Codex built-in (the Codex CLI's own goal mode)*,

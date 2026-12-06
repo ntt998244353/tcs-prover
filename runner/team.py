@@ -369,14 +369,15 @@ class Team:
                   subagentModel=member.label, text=text,
                   **({"subagentExaminer": True} if member is self.examiner else {}), **fields)
 
-    def _examine(self):
+    def _examine(self, prompt=None, task=None):
         """Start an examination unless one is running or the examiner has stopped; called with the lock held. True
-        when one started."""
+        when one started. ``prompt`` replaces the examiner's instruction (the team_examiner text) for this one, and
+        ``task`` its name in the records (EXAMINER_TASK)."""
 
         seat = self.examiner
         if seat is None or self.closed is not None or seat.state != "idle":
             return False
-        seat.state, seat.task, seat.since = "working", EXAMINER_TASK, time.time()
+        seat.state, seat.task, seat.since = "working", task or EXAMINER_TASK, time.time()
         seat.count = max(seat.count, highest_report(self.directory, seat.number)) + 1
         seat.assignment = assignment_id(seat.number, seat.count)
         try:
@@ -384,12 +385,36 @@ class Team:
         except (OSError, ValueError):
             pass
         seat.cancel, seat.stop_reason, seat.process = threading.Event(), None, None
-        seat.thread = threading.Thread(target=self._run, args=(seat, seat.count, self.prompts["team_examiner"], None),
+        instruction = prompt if prompt is not None else self.prompts["team_examiner"]
+        seat.thread = threading.Thread(target=self._run, args=(seat, seat.count, instruction, None),
                                        name="team-examiner", daemon=True)
         self._record(seat, "started", seat.task)
         seat.thread.start()
         self._timeline(f"examiner: examination {seat.assignment} starts")
         return True
+
+    def examine_with(self, prompt, task):
+        """Start an examination with instruction ``prompt`` and record name ``task`` (the rotation's examiners,
+        workflow_runner.Rotation); its id (assignment_id()), or None when one is running or the examiner has
+        stopped."""
+
+        with self.cond:
+            if not self._examine(prompt, task):
+                return None
+            self.compactions = 0
+            return self.examiner.assignment
+
+    def busy(self):
+        """Whether an examination is running."""
+
+        with self.cond:
+            return self.examiner is not None and self.examiner.state != "idle"
+
+    def note(self, text):
+        """Add ``text`` to team/timeline.md (best effort)."""
+
+        with self.cond:
+            self._timeline(text)
 
     def _timeline(self, head, body=""):
         """Add an entry to team/timeline.md, which the examiner reads (best effort)."""
@@ -672,23 +697,37 @@ def highest_report(directory, number):
     return max((int(found.group(1)) for found in map(REPORT_FILE.fullmatch, names) if found), default=0)
 
 
-def compactions_since_examination(directory):
-    """How many compactions of the author's conversation team/timeline.md under ``directory`` records after its last
-    examination start (Team.compacted()), so that the job's next runner counts on; 0 without a readable timeline or
-    when it is reached through a link."""
+def compactions_recorded(directory):
+    """How many compactions of the author's conversation team/timeline.md under ``directory`` records in all (the
+    rotation's count, workflow_runner.Rotation); 0 without a readable timeline."""
+
+    text = _timeline_text(directory)
+    return len(COMPACTION_ENTRY.findall(text)) if text else 0
+
+
+def _timeline_text(directory):
+    """team/timeline.md under ``directory``, or "" when it is missing, unreadable or reached through a link."""
 
     folder = Path(directory, TEAM_FOLDER)
     try:
         info = os.lstat(folder)
         if _linked(info) or not stat.S_ISDIR(info.st_mode):
-            return 0
+            return ""
         descriptor = os.open(folder / TIMELINE_FILE, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
         with os.fdopen(descriptor, "rb") as stream:
             if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
-                return 0
-            text = stream.read().decode("utf-8", "replace")
+                return ""
+            return stream.read().decode("utf-8", "replace")
     except (OSError, ValueError):
-        return 0
+        return ""
+
+
+def compactions_since_examination(directory):
+    """How many compactions of the author's conversation team/timeline.md under ``directory`` records after its last
+    examination start (Team.compacted()), so that the job's next runner counts on; 0 without a readable timeline or
+    when it is reached through a link."""
+
+    text = _timeline_text(directory)
     starts = list(EXAMINATION_ENTRY.finditer(text))
     return len(COMPACTION_ENTRY.findall(text, starts[-1].end() if starts else 0))
 

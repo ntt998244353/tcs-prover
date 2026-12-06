@@ -363,8 +363,22 @@
                         2 or more: the author may also hand parts of the work to subagents of its own, up to one
                         fewer than this number at a time.
                       </p>
+                      <!-- The author's workflow (the job setting workflowMode): one examiner every N compactions, or
+                           the rotating examiners (workflow_runner.Rotation). More workflows may come. -->
+                      <label for="workflowMode">5 · Workflow</label>
+                      <select id="workflowMode" aria-describedby="workflowModeHelp">
+                        <option value="examiner" selected>Author with an examiner — default</option>
+                        <option value="rotation">Author with rotating examiners</option>
+                      </select>
+                      <p id="workflowModeHelp" class="help model-setting-help">
+                        With an examiner: an examiner reports to the author every N compactions of its conversation.
+                        Rotating examiners (Codex authors): from the author's 4th compaction on, every 4 compactions, one
+                        examiner judges whether the trajectory is promising while a fresh author starts on the statement
+                        from scratch, unseen; two compactions later another decides which of the two goes on, and at the
+                        next one a third examines the author's memory.
+                      </p>
                       <!-- The author's examiner (the job setting examinerPeriod; the author_examiner text). -->
-                      <label for="examinerPeriod">5 · Examiner: every N compactions</label>
+                      <label for="examinerPeriod">6 · Examiner: every N compactions</label>
                       <input id="examinerPeriod" type="number" min="0" max="100" step="1" value="4"
                         aria-describedby="examinerPeriodHelp">
                       <p id="examinerPeriodHelp" class="help model-setting-help">

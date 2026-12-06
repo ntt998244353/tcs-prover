@@ -84,6 +84,16 @@ DEFAULT_AUTHOR_HOURS = 0
 # this many compactions of the author's conversation; 0: no examiner.
 DEFAULT_EXAMINER_PERIOD = 4
 MAX_EXAMINER_PERIOD = 100
+# The author's workflow (the run's workflow_mode option, the job's Workflow setting): "examiner", one examiner every
+# examiner_period compactions; "rotation", the rotating examiners (Rotation): from the author's ROTATION_START-th
+# compaction on, every ROTATION_CYCLE compactions, an examination of the trajectory's promise together with a fresh
+# author that starts on the statement from scratch (FreshAuthor), two compactions later the decision which of the
+# two goes on, and at the next one an examination of the author's memory.
+WORKFLOW_MODES = ("examiner", "rotation")
+DEFAULT_WORKFLOW_MODE = "examiner"
+ROTATION_START = 4
+ROTATION_CYCLE = 4
+ROTATION_STEPS = {0: "promise", 2: "decide", 3: "memory"}
 STRUCTURED_WORKSPACE = ROOT / ".codex-structured-workspace"
 _GOAL_LIFECYCLE = ("goal", "continuation", "compaction", "repair", "resume")
 # Lifecycle prompts a goal node may also bind: the short prompt of a reopened
@@ -110,6 +120,9 @@ HARNESS_TEXTS = {
     "claude_goal_harness": {"objective"},
     "codex_compact_prompt": None,
     "author_examiner": None, "author_examiner_report": {"report"},
+    # The rotating examiners (Rotation): their instructions, and what reaches the author after the decision.
+    "rotation_promise": None, "rotation_decide": None, "rotation_memory": None,
+    "rotation_kept": {"report", "notes"}, "rotation_takeover": {"report", "directory", "notes"},
 }
 # The prompts that may be empty: Codex's compact_prompt (empty: Codex's own summary instructions) and the author's
 # examiner (empty: none).
@@ -1237,6 +1250,19 @@ def redacted(value, secrets=None):
     return value
 
 
+def _api_codex_key(workspace=None):
+    """The name of the private Codex home of API models for ``workspace`` (api_codex_home())."""
+
+    workspace = Path(workspace or Path.cwd()).resolve()
+    return hashlib.sha256(str(workspace).encode("utf-8")).hexdigest()[:24]
+
+
+def api_codex_home_path(workspace):
+    """Where api_codex_home(workspace) is, without creating it."""
+
+    return providers.state_directory() / providers.CODEX_HOMES / _api_codex_key(workspace)
+
+
 def api_codex_home(workspace=None):
     """A private Codex home for API models of one workspace.
 
@@ -1247,8 +1273,7 @@ def api_codex_home(workspace=None):
     writable run folder.
     """
 
-    workspace = Path(workspace or Path.cwd()).resolve()
-    key = hashlib.sha256(str(workspace).encode("utf-8")).hexdigest()[:24]
+    key = _api_codex_key(workspace)
     try:
         root = providers.private_directory(providers.state_directory())
         return providers.private_directory(root / providers.CODEX_HOMES / key)
@@ -4362,6 +4387,14 @@ def examiner_period(value):
     return value
 
 
+def workflow_mode(value):
+    """The run's workflow_mode option: one of WORKFLOW_MODES. Error otherwise."""
+
+    if value not in WORKFLOW_MODES:
+        raise Error(f"workflow_mode must be one of {', '.join(WORKFLOW_MODES)}.")
+    return value
+
+
 def run_examiner_period(options):
     """The run's examination period (examiner_period(); DEFAULT_EXAMINER_PERIOD without the option). The option
     examiner=false of earlier versions still means no examiner."""
@@ -4379,6 +4412,421 @@ def examine_after_compaction(examiner, emit, thread):
     if examiner.compacted() == "busy":
         emit("diagnostic", text="The author's conversation was compacted while the examiner was still examining the "
                                 "run; the next compaction starts the examination that is due.", threadId=thread)
+
+
+# The rotation's fresh author (FreshAuthor): its folders under the job's controller folder, and the runner options it
+# never inherits from the author's runner (they name the author's folder, conversation, pause file, time and steps).
+FRESH_AUTHOR_FOLDER = "fresh-author"
+FRESH_STATE_FILE = "state.json"
+FRESH_DROPPED_FLAGS = {"--state-file", "--start-node", "--elapsed-seconds", "--author-limit-file", "--author-steer-file",
+                       "--thinking-hours"}
+FRESH_DROPPED_SETTINGS = {"goal_cwd", "goal_thread_id", "goal_resume", "goal_require_resume", "goal_reanchor",
+                          "goal_pause_file", "goal_stderr_log", "run_tmp_dir", "workflow_stages", "examiner_period",
+                          "workflow_mode", "examiner", "author_input", "author_repair_delivered", "goal_retry",
+                          "fresh_parent_pid"}
+# What a fresh author's folder holds besides its own work: its memory and record (moved or shown separately), and what
+# TCS Prover puts there (the related works, the sandbox's project folders, the runner's saved prompts and logs).
+FRESH_OWN_ENTRIES = {"memory", "transcript.jsonl", "related-works", "prompts", ".codex", ".agents", ".git", ".aws",
+                     "codex-app-server.log", "cli-versions.json"}
+# How long a paused fresh author's runner may take to stop before it is ended (seconds).
+FRESH_STOP_SECONDS = 120
+
+
+class FreshAuthor:
+    """The rotation's fresh author: a second runner of the same job that works on the statement from scratch, exactly
+    as the author did at its start (the same first prompt and settings, without an examiner), in a hidden folder of the
+    job's controller folder: <controller>/fresh-author/<n>/work, which the author cannot read and which cannot read the
+    author's. Its record of events is work/transcript.jsonl; its model calls go to the job's record.
+
+    ``controller`` is the job's controller folder, ``run_folder`` the author's folder (its related works are copied),
+    ``statement`` the statement. State, so that a later runner of the job carries on: <controller>/fresh-author/state.json
+    ({"n", "phase": "working" | "deciding" | "decided", "thread", "pid"}).
+    """
+
+    def __init__(self, controller, run_folder, statement, emit):
+        self.base = Path(controller) / FRESH_AUTHOR_FOLDER
+        self.run_folder, self.statement, self.emit = Path(run_folder), statement, emit
+        self.process = None
+        self.lock = threading.Lock()
+
+    def state(self):
+        try:
+            value = json.loads((self.base / FRESH_STATE_FILE).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        return value if isinstance(value, dict) else {}
+
+    def save(self, **fields):
+        state = {**self.state(), **fields}
+        self.base.mkdir(mode=0o700, parents=True, exist_ok=True)
+        _private_atomic_write(self.base / FRESH_STATE_FILE, json.dumps(state, indent=2) + "\n")
+        return state
+
+    def folder(self, n=None):
+        return self.base / str(self.state().get("n") if n is None else n)
+
+    def work(self, n=None):
+        return self.folder(n) / "work"
+
+    def _argv(self, folder, thread=None):
+        args, kept, index = sys.argv[1:], [], 0
+        while index < len(args):
+            item = args[index]
+            if item in FRESH_DROPPED_FLAGS:
+                index += 2
+                continue
+            if item == "--set" and index + 1 < len(args):
+                if args[index + 1].partition("=")[0] not in FRESH_DROPPED_SETTINGS:
+                    kept += args[index:index + 2]
+                index += 2
+                continue
+            if item.startswith("--") and item.partition("=")[0] in FRESH_DROPPED_FLAGS:
+                index += 1
+                continue
+            kept.append(item)
+            index += 1
+        work = folder / "work"
+        kept += ["--state-file", str(folder / "input.json"), "--thinking-hours", "0",
+                 "--set", "workflow_stages=" + json.dumps({"review": False, "author": True, "critic": False,
+                                                           "writing": False}),
+                 "--set", "goal_cwd=" + json.dumps(str(work)), "--set", "run_tmp_dir=" + json.dumps(str(folder / "tmp")),
+                 "--set", "goal_pause_file=" + json.dumps(str(folder / "pause-request.json")),
+                 "--set", "goal_stderr_log=" + json.dumps(str(folder / "author-stderr.log")),
+                 "--set", "examiner_period=0", "--set", "workflow_mode=" + json.dumps(DEFAULT_WORKFLOW_MODE),
+                 "--set", f"fresh_parent_pid={os.getpid()}"]
+        if thread:
+            kept += ["--set", "goal_thread_id=" + json.dumps(thread), "--set", "goal_resume=true",
+                     "--set", "goal_require_resume=true"]
+        return [sys.executable, "-u", str(Path(__file__).resolve()), *kept]
+
+    def _launch(self, folder, thread=None):
+        environment = os.environ.copy()
+        # Its own exit file: the server's belongs to the author's runner (ui/runner_process.py).
+        environment[RUNNER_EXIT_ENV] = str(folder / "runner.exit")
+        output = open(folder / "work" / "transcript.jsonl", "ab")
+        errors = open(folder / "runner.log", "ab")
+        try:
+            self.process = subprocess.Popen(self._argv(folder, thread), cwd=str(ROOT), stdin=subprocess.DEVNULL,
+                                            stdout=output, stderr=errors, env=environment, start_new_session=True)
+        finally:
+            output.close()
+            errors.close()
+        self.save(pid=self.process.pid, phase="working")
+
+    def start(self):
+        """Start the next fresh author, from scratch; its number, or None when it could not start."""
+
+        with self.lock:
+            n = int(self.state().get("n") or 0) + 1
+            folder = self.base / str(n)
+            try:
+                for path in (self.base, folder, folder / "work", folder / "tmp"):
+                    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+                _private_atomic_write(folder / "input.json", json.dumps({"statement": self.statement}) + "\n")
+                related = self.run_folder / "related-works"
+                if related.is_dir() and not related.is_symlink():
+                    shutil.copytree(related, folder / "work" / "related-works", symlinks=False, dirs_exist_ok=True)
+                self.save(n=n, phase="working", thread=None, pid=None)
+                self._launch(folder)
+            except (OSError, ValueError) as exc:
+                self.emit("diagnostic", text=f"The rotation's fresh author could not start ({exc}).")
+                self.save(phase="decided")
+                return None
+            return n
+
+    def thread(self, n=None):
+        """The fresh author's conversation, from its record of events."""
+
+        found = self.state().get("thread")
+        try:
+            with open(self.work(n) / "transcript.jsonl", "rb") as stream:
+                for raw in stream:
+                    if b'"Goal started"' not in raw and b'"Goal resumed"' not in raw:
+                        continue
+                    try:
+                        record = json.loads(raw)
+                    except ValueError:
+                        continue
+                    if isinstance(record.get("threadId"), str) and record["threadId"].strip():
+                        found = record["threadId"].strip()
+        except OSError:
+            pass
+        return found
+
+    def _alive(self):
+        if self.process is not None:
+            return self.process.poll() is None
+        pid = self.state().get("pid")
+        if not isinstance(pid, int) or pid <= 0:
+            return False
+        try:
+            os.kill(pid, 0)
+        except OSError:
+            return False
+        return True
+
+    def stop(self, wait=FRESH_STOP_SECONDS):
+        """Pause the fresh author (its pause request, then, if it does not stop within ``wait`` seconds, its process
+        group ends); its conversation, which stays resumable."""
+
+        with self.lock:
+            state = self.state()
+            if not state.get("n"):
+                return None
+            folder = self.folder()
+            if self._alive():
+                try:
+                    _private_atomic_write(folder / "pause-request.json", json.dumps({"cause": "pause"}) + "\n")
+                except OSError:
+                    pass
+                deadline = time.monotonic() + wait
+                while self._alive() and time.monotonic() < deadline:
+                    time.sleep(1)
+                if self._alive():
+                    pid = self.process.pid if self.process is not None else state.get("pid")
+                    for signal_number in (signal.SIGTERM, signal.SIGKILL):
+                        try:
+                            os.killpg(pid, signal_number)
+                        except OSError:
+                            break
+                        time.sleep(5)
+                        if not self._alive():
+                            break
+            if self.process is not None:
+                try:
+                    self.process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    pass
+            self.process = None
+            (folder / "pause-request.json").unlink(missing_ok=True)
+            thread = self.thread()
+            self.save(thread=thread, pid=None)
+            return thread
+
+    def resume(self):
+        """A fresh author still at work when the job's last runner ended continues its conversation."""
+
+        with self.lock:
+            state = self.state()
+            if state.get("phase") != "working" or not state.get("n") or self._alive():
+                return
+            folder = self.folder()
+            thread = self.thread()
+            try:
+                # The pause request with which it paused itself when the job's last runner ended: left there, it
+                # would pause the relaunched runner at once.
+                (folder / "pause-request.json").unlink(missing_ok=True)
+                self._launch(folder, thread)
+            except OSError as exc:
+                self.emit("diagnostic", text=f"The rotation's fresh author could not continue ({exc}).")
+
+
+class Rotation:
+    """The rotating examiners (the job's Workflow setting "rotation"; see WORKFLOW_MODES). From the author's
+    ROTATION_START-th compaction on, every ROTATION_CYCLE compactions: an examination of the trajectory's promise
+    (rotation_promise), and a fresh author (FreshAuthor) starting on the statement from scratch; two compactions later
+    the decision (rotation_decide) whether the author or the fresh author goes on; at the next compaction an
+    examination of the author's memory (rotation_memory). Every examination is a fresh session of the examiner seat
+    (``team``, a lone runner.team.Team) whose report reaches the author as author_examiner_report. A decision for the
+    fresh author ends the author's conversation: the goal session relaunches with the fresh author's conversation in
+    the author's folder (a "switch" report item, see goal_session and _goal_step).
+
+    The goal sessions use it as they use a Team: compacted(), take_reports(), close() and closed.
+    """
+
+    lone = True
+
+    def __init__(self, team, fresh, texts, directory, emit):
+        self.team, self.fresh, self.texts, self.directory, self.emit = team, fresh, texts, Path(directory), emit
+        self.count = team_module.compactions_recorded(directory)
+        self.pending, self.decisions = [], {}
+        self.lock = threading.Lock()
+        phase = fresh.state().get("phase")
+        if phase == "working":
+            fresh.resume()
+        elif phase == "deciding":
+            # The last runner ended during the decision: it is taken again.
+            self.pending.append("decide")
+            self._run_pending()
+
+    @property
+    def closed(self):
+        return self.team.closed
+
+    def compacted(self):
+        with self.lock:
+            if self.team.closed is not None:
+                return "closed"
+            self.count += 1
+            self.team.note(f"author: conversation compacted ({self.count} in all)")
+            step = (ROTATION_STEPS.get((self.count - ROTATION_START) % ROTATION_CYCLE)
+                    if self.count >= ROTATION_START else None)
+            if step == "promise":
+                if self.fresh.state().get("phase") in ("working", "deciding"):
+                    self.team.note("rotation: the last fresh author is still undecided; no new one starts")
+                else:
+                    self.fresh.start()  # When it cannot start it says why; the promise examination still runs.
+            if step:
+                self.pending.append(step)
+            return self._run_pending() if step else "counted"
+
+    def _run_pending(self):
+        started = None
+        while self.pending and not self.team.busy():
+            step = self.pending.pop(0)
+            if step == "decide":
+                if not self.fresh.state().get("n") or self.fresh.state().get("phase") == "decided":
+                    continue  # No fresh author to decide about.
+                self.fresh.save(phase="deciding")
+                # Pausing the fresh author can take a while: the goal session goes on meanwhile.
+                threading.Thread(target=self._decide, name="rotation-decision", daemon=True).start()
+                started = "started"
+                break
+            text = self.texts.get(f"rotation_{step}") or ""
+            task = {"promise": "Examination of the trajectory's promise",
+                    "memory": "Examination of the author's memory"}[step]
+            if text.strip() and self.team.examine_with(text, task):
+                started = "started"
+        return started or ("busy" if self.pending else "counted")
+
+    def _decide(self):
+        n = self.fresh.state().get("n")
+        thread = self.fresh.stop()
+        snapshot = self.directory / team_module.TEAM_FOLDER / FRESH_AUTHOR_FOLDER
+        try:
+            if snapshot.exists():
+                shutil.rmtree(snapshot)
+            shutil.copytree(self.fresh.work(n), snapshot, symlinks=False,
+                            ignore=shutil.ignore_patterns(*(FRESH_OWN_ENTRIES - {"memory", "transcript.jsonl"})))
+        except OSError as exc:
+            self.emit("diagnostic", text=f"The fresh author's work could not be shown to the decision ({exc}); "
+                                         "the author goes on.")
+            self.fresh.save(phase="decided")
+            return
+        identity = self.team.examine_with(self.texts.get("rotation_decide") or "",
+                                          "Decision: the author or the fresh author")
+        if identity is None:
+            with self.lock:
+                self.pending.insert(0, "decide")
+            return
+        self.decisions[identity] = {"n": n, "thread": thread}
+
+    def take_reports(self):
+        reports = []
+        for report in self.team.take_reports():
+            identity = self._identity(report)
+            decision = self.decisions.pop(identity, None) if identity else None
+            reports.append(self._decided(report, decision) if decision else report)
+        with self.lock:
+            self._run_pending()
+        return reports
+
+    @staticmethod
+    def _identity(report):
+        found = re.fullmatch(r"team/member-(\d+)/(\d+)-report\.md", str(report.get("file") or ""))
+        return team_module.assignment_id(int(found.group(1)), int(found.group(2))) if found else None
+
+    def _decided(self, report, decision):
+        verdicts = re.findall(r"KEEP:\s*\**\s*(CURRENT|FRESH)\b", report.get("text") or "", re.I)
+        fresh = bool(verdicts) and verdicts[-1].upper() == "FRESH" and decision.get("thread")
+        n = decision["n"]
+        archive = self.directory / team_module.TEAM_FOLDER / f"{FRESH_AUTHOR_FOLDER}-{n}"
+        snapshot = self.directory / team_module.TEAM_FOLDER / FRESH_AUTHOR_FOLDER
+        try:
+            if snapshot.exists() and not archive.exists():
+                snapshot.rename(archive)
+        except OSError:
+            pass
+        self.fresh.save(phase="decided")
+        if not verdicts:
+            self.emit("diagnostic", text="The decision named neither author (KEEP: CURRENT or KEEP: FRESH); the "
+                                         "author goes on.")
+        if not fresh:
+            notes = f"memory/{FRESH_AUTHOR_FOLDER}-{n}/"
+            try:
+                shutil.copytree(self.fresh.work(n) / "memory", self.directory / notes, symlinks=False,
+                                dirs_exist_ok=True)
+            except OSError:
+                notes = f"team/{FRESH_AUTHOR_FOLDER}-{n}/memory/"
+            text = render_template(self.texts.get("rotation_kept") or "{report}",
+                                   {"report": report.get("text") or "", "notes": notes})
+            return {**report, "text": text}
+        notes = f"memory/earlier-author-{n}/"
+        message = render_template(self.texts.get("rotation_takeover") or "{report}",
+                                  {"report": report.get("text") or "", "directory": str(self.directory),
+                                   "notes": notes})
+        return {**report, "switch": {"thread": decision["thread"], "instruction": message,
+                                     "prepare": functools.partial(self._take_over, n, notes)}}
+
+    def _take_over(self, n, notes):
+        """The author's conversation has ended: the fresh author's notes become the memory folder, and the author's
+        notes move into it as ``notes``; the fresh author's other files go to fresh-author-<n>-files/."""
+
+        memory = self.directory / "memory"
+        earlier = self.directory / f".earlier-memory-{n}"
+        work = self.fresh.work(n)
+        try:
+            if memory.is_dir() and not memory.is_symlink():
+                memory.rename(earlier)
+            if (work / "memory").is_dir():
+                shutil.copytree(work / "memory", memory, symlinks=False)
+            else:
+                memory.mkdir(mode=0o700)
+            if earlier.exists():
+                earlier.rename(self.directory / notes.rstrip("/"))
+            files = [item for item in work.iterdir() if item.name not in FRESH_OWN_ENTRIES]
+            if files:
+                target = self.directory / f"{FRESH_AUTHOR_FOLDER}-{n}-files"
+                target.mkdir(mode=0o700, exist_ok=True)
+                for item in files:
+                    if item.is_symlink():
+                        continue
+                    if item.is_dir():
+                        shutil.copytree(item, target / item.name, symlinks=False, dirs_exist_ok=True)
+                    else:
+                        shutil.copy2(item, target / item.name)
+        except OSError as exc:
+            self.emit("diagnostic", text=f"Moving the fresh author's notes into the run folder failed ({exc}); its "
+                                         f"notes stay in {work / 'memory'}.")
+        self._carry_thread(n)
+        self.emit("status", label="Author switched",
+                  text="The examiner's decision kept the fresh author, which continues as the author; the earlier "
+                       f"author's notes are in {notes}.")
+
+    def _carry_thread(self, n):
+        """Put the fresh author's conversation where the relaunch resumes it. An author on an API connection keeps its
+        conversations in a private Codex home per working directory (api_codex_home()): the fresh author's is copied
+        from the home of its hidden folder into the run folder's. An author on the user's own Codex home (one home
+        for every folder) has none to copy."""
+
+        thread = str(self.fresh.state().get("thread") or "")
+        try:
+            source = api_codex_home_path(self.fresh.work(n))
+            if not thread or not (source / "sessions").is_dir():
+                return
+            found = [path for path in (source / "sessions").rglob(f"rollout-*{thread}.jsonl")
+                     if path.is_file() and not path.is_symlink()]
+            if not found:
+                self.emit("diagnostic", text=f"The fresh author's conversation {thread} was not found in its Codex "
+                                             "home; the author continues from its notes.")
+                return
+            target = api_codex_home(self.directory)
+            for path in found:
+                destination = target / path.relative_to(source)
+                for folder in reversed(destination.relative_to(target).parents):
+                    if str(folder) != ".":
+                        (target / folder).mkdir(mode=0o700, exist_ok=True)
+                shutil.copy2(path, destination)
+        except (OSError, Error, providers.ProviderError) as exc:
+            self.emit("diagnostic", text=f"Copying the fresh author's conversation for the switch failed ({exc}); "
+                                         "the author continues from its notes.")
+
+    def close(self, reason):
+        self.team.close(reason)
+        if self.fresh.state().get("phase") == "working":
+            # At once: the server ends a runner that does not acknowledge a pause in time, and a fresh author left
+            # behind would go on working. Its conversation stays resumable (Codex keeps it as it goes).
+            self.fresh.stop(wait=5)
 
 
 def start_team(members, *, prompts, directory, settings, stage, node_name, examiner=None, lone=True, period=1):
@@ -5422,6 +5870,9 @@ def goal_session(runtime, prompt, *, prompts, settings, options, features=(),
     pending_steers = {}
     # A lone author's examiner reports not yet received by the author, oldest first, and when the next try may go.
     examiner_reports, examiner_wait = [], {"until": 0.0}
+    # The rotation's decision for the fresh author (Rotation): the conversation ends, and _goal_step continues with the
+    # fresh author's.
+    takeover = {"value": None}
     # Live instructions Codex did not accept: offered again at the next turn or later.
     held, told = {}, set()
     pending_compaction = continued.get("pending_compaction") or None
@@ -5606,7 +6057,14 @@ def goal_session(runtime, prompt, *, prompts, settings, options, features=(),
     def watch():
         pause_started = None
         interrupted_turn = None
+        # A fresh author of the rotation (FreshAuthor) pauses itself when the author's runner that started it is gone.
+        parent = options.get("fresh_parent_pid") if isinstance(options.get("fresh_parent_pid"), int) else None
         while not stop.wait(0.1):
+            if parent and pause_file and os.getppid() != parent and not Path(pause_file).exists():
+                try:
+                    _private_atomic_write(Path(pause_file), json.dumps({"cause": "pause"}) + "\n")
+                except OSError:
+                    pass
             if pause_file and Path(pause_file).is_file() and state["active"]:
                 if pause_started is None:
                     pause_started = time.monotonic()
@@ -5667,6 +6125,11 @@ def goal_session(runtime, prompt, *, prompts, settings, options, features=(),
                         hold(command[0], f"Could not send the live instruction ({exc})")
             if examiner is not None and not pausing.is_set():
                 examiner_reports.extend(examiner.take_reports())
+                switch = next((item["switch"] for item in examiner_reports if item.get("switch")), None)
+                if switch is not None:
+                    takeover["value"] = switch
+                    runtime.stop_process(process)
+                    return
                 if (state["turn"] and examiner_reports and time.monotonic() >= examiner_wait["until"]
                         and not any(item[2] == "examiner" for item in list(pending_steers.values()))):
                     report = examiner_reports[0]
@@ -5983,7 +6446,13 @@ def goal_session(runtime, prompt, *, prompts, settings, options, features=(),
     except Exception as exc:
         # A stalled attempt reads as its stall, not as the stopped process it caused.
         failure = runtime.Error(stalled["reason"]) if stalled["reason"] else exc
-        if pausing.is_set() or (pause_file and Path(pause_file).is_file()):
+        if takeover["value"] is not None:
+            # The rotation's decision kept the fresh author: this conversation ends here (not a pause).
+            pausing.set()
+            pause_reason = "The examiner's decision kept the fresh author."
+            ending["reason"] = "It stopped when the fresh author took over."
+            final["retry"] = {"switch": takeover["value"]}
+        elif pausing.is_set() or (pause_file and Path(pause_file).is_file()):
             pausing.set()
             stopped = (stop_cause["value"] or (pause_request_cause(pause_file) if pause_file
                                                else "pause")) == "stopped"
@@ -6061,8 +6530,9 @@ def goal_session(runtime, prompt, *, prompts, settings, options, features=(),
         # A web-cutoff author's private temp folder ends with its app-server.
         retrieval_runtime.remove_private_temp(policy, child_environment)
         _finish_trace(trace)
-        if trace is not None and not final.get("retry"):
-            # Pause, Stop, the time limit or the end of the work: the record copies what the thread added.
+        if trace is not None and (not final.get("retry") or final["retry"].get("switch")):
+            # Pause, Stop, the time limit, the end of the work or the fresh author's takeover: the record copies what
+            # the thread added.
             _copy_author_thread(child_environment, thread)
     if pausing.is_set():
         raise WorkflowPaused(pause_reason or "Workflow paused.", reason=pause_reason, thread_id=thread,
@@ -8745,6 +9215,26 @@ def _goal_step(sessions, name, launch, initial_instruction, options, step, stage
                 retry = exc.retry
                 if not isinstance(retry, dict):
                     raise
+                if isinstance(retry.get("switch"), dict):
+                    # The rotation kept the fresh author (Rotation): its notes take the author's place, and its
+                    # conversation continues in the author's folder with the decision as its first instruction; no
+                    # wait, as nothing failed.
+                    switch = retry["switch"]
+                    if callable(switch.get("prepare")):
+                        switch["prepare"]()
+                    known.update(thread=switch["thread"], instruction=switch["instruction"], rewind=None, anchor=None,
+                                 pending_compaction=None, steer=None, values=None, replace=None, refusal=None)
+                    failing_since = None
+                    session_options = dict(options)
+                    session_options.pop("author_steer_delivered", None)
+                    session_options.update(
+                        goal_thread_id=switch["thread"], goal_resume=True, goal_require_resume=True,
+                        goal_retry={"stage": known["stage"], "values": {}, "instruction": switch["instruction"],
+                                    "rewind": None, "pending_compaction": None, "anchor": None, "attempt": attempt,
+                                    "refusal": None, "classic_shell": known["classic_shell"]})
+                    sessions[name] = launch(options=session_options, initial_instruction="")
+                    step = next
+                    continue
                 attempt += 1
                 if failing_since is None or retry.get("output"):
                     failing_since = _wall_clock()
@@ -8983,7 +9473,18 @@ def _execute(workflow, state, options, prompts):
                     # the job's Examiner setting; DEFAULT_EXAMINER_PERIOD unless it says otherwise; 0: none) with an
                     # author_examiner text.
                     period = run_examiner_period(options)
-                    examined = period > 0 and bool(str(texts.get("author_examiner") or "").strip())
+                    # The rotating examiners (the run's workflow_mode "rotation"; see Rotation) need a Codex author in a
+                    # live run with a controller folder (for the fresh author's hidden folder); otherwise the run says
+                    # so and has the single examiner.
+                    rotation = options.get("workflow_mode") == "rotation"
+                    if rotation and (claude or retrieval_policy(directory, features) or not options.get("run_tmp_dir")
+                                     or not all(str(texts.get(f"rotation_{step}") or "").strip()
+                                                for step in ("promise", "decide", "memory"))):
+                        emit("status", stage_name, node=current, label="Single examiner",
+                             text="The rotating examiners need a Codex author in a live run started from TCS Prover's "
+                                  "page or terminal, and their three texts; this run has the single examiner.")
+                        rotation = False
+                    examined = (rotation or period > 0) and bool(str(texts.get("author_examiner") or "").strip())
                     start = plan(examined)
                     if count is not None:
                         note_no_subagent_tool(stage_name, settings["model"], count)
@@ -9001,6 +9502,13 @@ def _execute(workflow, state, options, prompts):
                                 [], prompts={**texts, "team_examiner": texts["author_examiner"]},
                                 directory=directory, settings=settings, stage=stage_name, node_name=current,
                                 examiner=seat, lone=True, period=period)
+                            if rotation:
+                                note = functools.partial(lambda kind, stage, node, **fields: emit(
+                                    kind, stage, node=node, **fields), stage=stage_name, node=current)
+                                fresh = FreshAuthor(Path(options["run_tmp_dir"]).parent, directory,
+                                                    state.get("statement", ""), note)
+                                lone_examiner = examiners[current] = Rotation(lone_examiner, fresh, texts, directory,
+                                                                              note)
                     # A live run whose author's model gets no web search tool from Codex says so as it starts (the
                     # run goes on without it).
                     note_no_web_search(stage_name, current, settings["model"], directory=directory)
@@ -9508,6 +10016,8 @@ def _main(argv=None):
                 options[name] = SUBAGENT_OPTIONS[name](options[name])  # --set critic_count=N too.
         if "examiner_period" in options:
             options["examiner_period"] = examiner_period(options["examiner_period"])  # --set examiner_period=N.
+        if "workflow_mode" in options:
+            options["workflow_mode"] = workflow_mode(options["workflow_mode"])  # --set workflow_mode=rotation.
         # A saved job, script or flag may still say Ultra: it runs as Max, and the log says so once.
         note_retired_efforts([options.get(name) for name in ("effort", "author_effort", "critic_effort",
                                                               "writer_effort")])

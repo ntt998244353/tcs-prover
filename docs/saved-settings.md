@@ -46,7 +46,7 @@ you edited.
 ## Save these settings…
 
 **Save these settings…** keeps the form's settings: the selected stages, each
-role's source, model and reasoning, parallel agents, the examiner,
+role's source, model and reasoning, parallel agents, the workflow, the examiner,
 independent critics, critic rounds, the time limit, the web search cutoff, the
 generation speed and the activity log detail. Never a goal loop: every new job
 runs [TCS Prover's](workflow.md#the-goal-loop).

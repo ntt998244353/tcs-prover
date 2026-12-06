@@ -19,7 +19,7 @@ from .current_run import CurrentRunError, select_current_dashboard
 from .review import review_worker_main
 from .server import (
     App, Server, AUTO_LAUNCH_SPACING_SECONDS, AUTO_RESUME_SECONDS, DEFAULT_AUTHOR_MODEL, DEFAULT_AUTHOR_SUBAGENTS,
-    DEFAULT_EXAMINER_PERIOD, DEFAULT_GOAL_LOOP, MAX_EXAMINER_PERIOD,
+    DEFAULT_EXAMINER_PERIOD, DEFAULT_GOAL_LOOP, DEFAULT_WORKFLOW_MODE, MAX_EXAMINER_PERIOD, WORKFLOW_MODES,
     DEFAULT_CRITIC_COUNT, MAX_AUTHOR_SUBAGENTS,
     DEFAULT_CRITIC_MODEL, DEFAULT_CRITIC_ROUNDS, DEFAULT_REASONING_EFFORT, DEFAULT_REASONING_SUMMARY,
     DEFAULT_SPEED, DEFAULT_THINKING_HOURS, DEFAULT_WRITER_MODEL, HOST,
@@ -206,7 +206,7 @@ def direct_cli_options(
     speed_mode=DEFAULT_SPEED,
     reasoning_summary=DEFAULT_REASONING_SUMMARY,
     author_prompt_file=None, critic_prompt_file=None, final_prompt_file=None,
-    goal_loop=DEFAULT_GOAL_LOOP, examiner_period=DEFAULT_EXAMINER_PERIOD,
+    goal_loop=DEFAULT_GOAL_LOOP, examiner_period=DEFAULT_EXAMINER_PERIOD, workflow_mode=DEFAULT_WORKFLOW_MODE,
 ):
     """Load optional prompt files and validate direct-workflow CLI settings.
 
@@ -242,7 +242,7 @@ def direct_cli_options(
         speed_mode=speed_mode,
         reasoning_summary=reasoning_summary,
         include_review=False,
-        goal_loop=goal_loop, examiner_period=examiner_period,
+        goal_loop=goal_loop, examiner_period=examiner_period, workflow_mode=workflow_mode,
     )
     return {
         "critic_rounds": options["criticRounds"],
@@ -262,7 +262,7 @@ def direct_cli_options(
         "speed_mode": options["speedMode"],
         "reasoning_summary": options["reasoningSummary"],
         "team_options": {"goal_loop": options["goalLoop"], "examiner_period": options["examinerPeriod"],
-                         "prompt_overrides": {}},
+                         "workflow_mode": options["workflowMode"], "prompt_overrides": {}},
     }
 
 
@@ -750,6 +750,16 @@ def main():
             "examines the whole run and reports to the author; 0: no examiner"
         ),
     )
+    parser.add_argument(
+        "-workflowMode", "--workflowMode", "--workflow-mode",
+        dest="workflow_mode", choices=WORKFLOW_MODES, default=DEFAULT_WORKFLOW_MODE,
+        help=(
+            f"the author's workflow (default: {DEFAULT_WORKFLOW_MODE}): examiner, one examiner every "
+            "-examinerPeriod compactions; rotation, the rotating examiners (from the 4th compaction on, every 4: an "
+            "examination of the trajectory's promise while a fresh author starts from scratch, two compactions later "
+            "the decision which of the two goes on, then an examination of the author's memory; Codex authors only)"
+        ),
+    )
     # The on/off form of earlier versions: off is -examinerPeriod 0, on the default period.
     parser.add_argument("-examiner", "--examiner", dest="examiner", choices=("on", "off"), default=None,
                         help=argparse.SUPPRESS)
@@ -867,6 +877,7 @@ def main():
                 goal_loop=args.goal_loop,
                 examiner_period=(args.examiner_period if args.examiner_period is not None
                                  else 0 if args.examiner == "off" else DEFAULT_EXAMINER_PERIOD),
+                workflow_mode=args.workflow_mode,
                 verbose_events=args.verbose_events,
             )
         except (OSError, TypeError, ValueError) as exc:
