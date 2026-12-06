@@ -105,6 +105,9 @@ it opens, so connections added or removed in another tab count.
   every 4 compactions, and so do saved settings from before that setting
   existed. Settings saved with the earlier on/off **Examiner** load as every 4
   compactions (on) or 0 (off).
+- TCS Prover's original settings have the
+  [rotating examiners](workflow.md#the-rotating-examiners) as the **Workflow**,
+  and so do saved settings from before that setting existed.
 - Settings saved while the form still offered a goal loop may hold one: it is
   left out as they load, without a note, and the job runs TCS Prover's goal
   loop.

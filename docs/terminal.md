@@ -14,8 +14,8 @@ This sends the whole file to the proof author, like turning off **Statement
 review** and keeping the other three stages on. It starts no web server and
 opens no browser. Without options it uses the built-in defaults (Default
 settings, saved with **Save these settings…**, apply only to the web form): 3
-independent critics per round, one author that works alone with an examiner
-(see below), at most 2 consecutive edited critic passes (the
+independent critics per round, one author that works alone with the rotating
+examiners (see below), at most 2 consecutive edited critic passes (the
 second accepts its repaired proof), no time limit, GPT 6.2 Sol at Max for every
 proof role, the built-in prompts, Standard speed and concise reasoning
 summaries.
@@ -68,7 +68,7 @@ python3 web_ui.py statement.md --author-model gpt-6-astra --speed-mode standard
 | `-criticRounds N` | `2` | Maximum consecutive edited critic passes; an edited pass at the limit accepts the latest repaired solution. `1` to `100`. An unchanged pass accepts at once. A rejection (a critical error the critic cannot fix) returns to the author and resets the count. |
 | `-criticCount N` | `3` | Independent critics the critic starts as its subagents on each proof version before it decides: `1` to `10`. Every round starts this many fresh critics. |
 | `-authorSubagents N` | `0` | Subagents the proof author may start at a time, `0` to `10`: one fewer than the form's **Parallel agents**. `0`: the author works alone. N: it may start up to N subagents with its program's own subagent tool. |
-| `-workflowMode MODE` | `examiner` | The author's workflow: `examiner`, one examiner every `-examinerPeriod` compactions; `rotation`, the [rotating examiners](workflow.md#the-rotating-examiners) (Codex authors only). |
+| `-workflowMode MODE` | `rotation` | The author's workflow: `rotation`, the [rotating examiners](workflow.md#the-rotating-examiners) (a Codex author in a live run; any other run has one examiner); `examiner`, one examiner every `-examinerPeriod` compactions. |
 | `-examinerPeriod N` | `4` | The author's examiner: every N compactions of the author's conversation, `0` to `100`, a fresh session of the author's model examines the whole run and reports to the author. `0`: no examiner. |
 | `-goalLoop LOOP` | `tcs` | Who runs a Codex author's goal loop: `tcs`, TCS Prover (it sends the editable goal continuation after every turn that did not end the goal, and the author ends it with `update_goal`), or `codex`, Codex's built-in goal mode. Claude Code authors always run TCS Prover's loop. |
 | `-thinkingHours HOURS` | `0` | Time limit in hours of the job's active work: `0` (the default) for none, or any positive number. Reaching it stops the proof author; the critic and LaTeX steps after a submission always finish, so an accepted proof is never cut off. Saved work is kept. |

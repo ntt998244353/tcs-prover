@@ -757,7 +757,8 @@ def main():
             f"the author's workflow (default: {DEFAULT_WORKFLOW_MODE}): examiner, one examiner every "
             "-examinerPeriod compactions; rotation, the rotating examiners (from the 4th compaction on, every 4: an "
             "examination of the trajectory's promise while a fresh author starts from scratch, two compactions later "
-            "the decision which of the two goes on, then an examination of the author's memory; Codex authors only)"
+            "the decision which of the two goes on, then an examination of the author's memory; for a Codex author "
+            "in a live run, any other run has the author with an examiner)"
         ),
     )
     # The on/off form of earlier versions: off is -examinerPeriod 0, on the default period.

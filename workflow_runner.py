@@ -88,9 +88,10 @@ MAX_EXAMINER_PERIOD = 100
 # examiner_period compactions; "rotation", the rotating examiners (Rotation): from the author's ROTATION_START-th
 # compaction on, every ROTATION_CYCLE compactions, an examination of the trajectory's promise together with a fresh
 # author that starts on the statement from scratch (FreshAuthor), two compactions later the decision which of the
-# two goes on, and at the next one an examination of the author's memory.
+# two goes on, and at the next one an examination of the author's memory. The rotating examiners are the default (the
+# owner's decision of 6 Dec 2026, after the open-problem benchmark); a run without the option has the single examiner.
 WORKFLOW_MODES = ("examiner", "rotation")
-DEFAULT_WORKFLOW_MODE = "examiner"
+DEFAULT_WORKFLOW_MODE = "rotation"
 ROTATION_START = 4
 ROTATION_CYCLE = 4
 ROTATION_STEPS = {0: "promise", 2: "decide", 3: "memory"}
@@ -4492,7 +4493,8 @@ class FreshAuthor:
                  "--set", "goal_cwd=" + json.dumps(str(work)), "--set", "run_tmp_dir=" + json.dumps(str(folder / "tmp")),
                  "--set", "goal_pause_file=" + json.dumps(str(folder / "pause-request.json")),
                  "--set", "goal_stderr_log=" + json.dumps(str(folder / "author-stderr.log")),
-                 "--set", "examiner_period=0", "--set", "workflow_mode=" + json.dumps(DEFAULT_WORKFLOW_MODE),
+                 # The fresh author itself has no examiner and no rotation of its own.
+                 "--set", "examiner_period=0", "--set", 'workflow_mode="examiner"',
                  "--set", f"fresh_parent_pid={os.getpid()}"]
         if thread:
             kept += ["--set", "goal_thread_id=" + json.dumps(thread), "--set", "goal_resume=true",

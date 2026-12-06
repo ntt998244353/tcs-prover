@@ -367,15 +367,16 @@
                            the rotating examiners (workflow_runner.Rotation). More workflows may come. -->
                       <label for="workflowMode">5 · Workflow</label>
                       <select id="workflowMode" aria-describedby="workflowModeHelp">
-                        <option value="examiner" selected>Author with an examiner — default</option>
-                        <option value="rotation">Author with rotating examiners</option>
+                        <option value="rotation" selected>Author with rotating examiners — default</option>
+                        <option value="examiner">Author with an examiner</option>
                       </select>
                       <p id="workflowModeHelp" class="help model-setting-help">
-                        With an examiner: an examiner reports to the author every N compactions of its conversation.
-                        Rotating examiners (Codex authors): from the author's 4th compaction on, every 4 compactions, one
+                        Rotating examiners (default): from the author's 4th compaction on, every 4 compactions, one
                         examiner judges whether the trajectory is promising while a fresh author starts on the statement
                         from scratch, unseen; two compactions later another decides which of the two goes on, and at the
-                        next one a third examines the author's memory.
+                        next one a third examines the author's memory. They need a Codex author in a live run; any other
+                        job has the author with an examiner. With an examiner: an examiner reports to the author every N
+                        compactions of its conversation.
                       </p>
                       <!-- The author's examiner (the job setting examinerPeriod; the author_examiner text). -->
                       <label for="examinerPeriod">6 · Examiner: every N compactions</label>

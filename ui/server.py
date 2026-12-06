@@ -1990,6 +1990,8 @@ MAX_EXAMINER_PERIOD = runtime.MAX_EXAMINER_PERIOD
 # one examiner every examinerPeriod compactions; "rotation", the rotating examiners (workflow_runner.Rotation). A job
 # from before the setting has "examiner".
 DEFAULT_WORKFLOW_MODE = runtime.DEFAULT_WORKFLOW_MODE
+# The Workflow of a job from before the setting existed: the author with an examiner, as it ran then.
+LEGACY_WORKFLOW_MODE = "examiner"
 WORKFLOW_MODES = runtime.WORKFLOW_MODES
 LEGACY_GOAL_LOOP = "codex"
 # The texts a job runs with (its promptSet, by catalog name: prompt_catalog), saved at its start in its controller
@@ -2046,8 +2048,10 @@ def web_team_options(body, source=None):
         period = source.get("examinerPeriod", DEFAULT_EXAMINER_PERIOD)
     return {"goal_loop": body.get("goalLoop", source.get("goalLoop", DEFAULT_GOAL_LOOP)),
             "examiner_period": period,
-            # The Workflow setting: the request's, else the source job's, else the default.
-            "workflow_mode": body.get("workflowMode", source.get("workflowMode", DEFAULT_WORKFLOW_MODE)),
+            # The Workflow setting: the request's, else the source job's (a job from before the setting: the author
+            # with an examiner), else the default.
+            "workflow_mode": body.get("workflowMode", source.get(
+                "workflowMode", LEGACY_WORKFLOW_MODE if source else DEFAULT_WORKFLOW_MODE)),
             "prompt_overrides": texts, "prompt_edits": edits, "legacy_team": legacy}
 
 
@@ -2153,7 +2157,7 @@ def saved_team_state(run_dir):
     # The Examiner setting (saved_examiner_period()) and the Workflow setting.
     state["examinerPeriod"] = saved_examiner_period(settings, texts)
     state["workflowMode"] = (settings["workflowMode"] if settings.get("workflowMode") in WORKFLOW_MODES
-                             else DEFAULT_WORKFLOW_MODE)
+                             else LEGACY_WORKFLOW_MODE)
     return state
 
 
@@ -4870,13 +4874,11 @@ class App:
         if workflow_mode not in WORKFLOW_MODES:
             raise ValueError("Choose the author with an examiner, or the rotating examiners, as the workflow.")
         historical = search_options["retrievalMode"] == "historical"
-        if workflow_mode == "rotation" and stages["author"]:
-            if providers.harness(role_models["author"]) != providers.CODEX:
-                raise ValueError("The rotating examiners need a Codex author for now: choose a Codex model for the "
-                                 "author, or the workflow with one examiner.")
-            if historical:
-                raise ValueError("The rotating examiners need a live run: turn the web search cutoff off, or choose "
-                                 "the workflow with one examiner.")
+        if workflow_mode == "rotation" and stages["author"] and (
+                providers.harness(role_models["author"]) != providers.CODEX or historical):
+            # The rotating examiners need a Codex author in a live run (for now): any other job, the default's too,
+            # has the author with an examiner, and says so in its settings.
+            workflow_mode = "examiner"
         if historical or legacy_team:
             goal_loop = LEGACY_GOAL_LOOP
         require_model_access(selected_models)

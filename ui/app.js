@@ -4850,7 +4850,8 @@ function applyComposerSettings(source) {
   ui.parallelAgents.max = (subagents.maximum ?? 10) + 1;
   ui.examinerPeriod.value = Number.isInteger(source.examinerPeriod) ? source.examinerPeriod
     : source.examiner === false ? 0 : 4;
-  ui.workflowMode.value = source.workflowMode === "rotation" ? "rotation" : "examiner";
+  // The Workflow: the rotating examiners unless the settings chose the author with an examiner.
+  ui.workflowMode.value = source.workflowMode === "examiner" ? "examiner" : "rotation";
   if (typeof renderWorkflowMode === "function") renderWorkflowMode();
   ui.thinkingHours.value = source.thinkingHours ?? 0;
   ui.thinkingHours.min = hours.minimum ?? 0;

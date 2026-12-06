@@ -43,7 +43,7 @@ role's model and reasoning (see [Models and API connections](models.md)) and:
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | Parallel agents | 1 | 1 to 11: how many agents work at a time. 1: the author works alone. 2 or more: the author may also start subagents of its own, up to one fewer than this number at a time. See [the proof author](#the-author). |
-| Workflow | Author with an examiner | The author with one examiner every N compactions (the next row), or the [rotating examiners](#the-rotating-examiners) (Codex authors). |
+| Workflow | Author with rotating examiners | The [rotating examiners](#the-rotating-examiners) (a Codex author in a live run; any other job has one examiner), or the author with one examiner every N compactions (the next row). |
 | Examiner: every N compactions | 4 | Every N compactions of the author's conversation, a fresh session of the author's model examines the whole run and reports to the author (see [The examiner](#the-examiner)). 0: no examiner. |
 | Independent critics | 3 | Fresh critics the critic starts on each proof version, 1 to 10. |
 | Maximum consecutive critic rounds | 2 | Edited passes in a row, 1 to 100; at the limit the latest repaired proof is accepted. |
@@ -190,9 +190,9 @@ A job saved before this setting keeps what it ran with: with the earlier
 
 ### The rotating examiners
 
-**Workflow → Author with rotating examiners** (Codex authors in live runs)
-replaces the single examiner with three examiners and a fresh author, on a
-fixed cycle of the author's own compactions:
+**Workflow → Author with rotating examiners**, the default (Codex authors in
+live runs), replaces the single examiner with three examiners and a fresh
+author, on a fixed cycle of the author's own compactions:
 
 - **4th compaction, and every 4 after:** an examiner judges whether the
   trajectory is promising, keeping the whole statement in mind
@@ -219,7 +219,9 @@ Each examiner is a fresh session of the author's model in the author's folder,
 and its report reaches the author as the single examiner's does (it is listed
 under **Examiner reports**). A pause pauses the fresh author too, and Resume
 continues it. A Claude Code author or a web-cutoff run cannot use this
-workflow: the form says so when the job starts.
+workflow: such a job has the author with an examiner (every N compactions, the
+**Examiner** setting) and its **Run settings** say so. A job saved before the
+**Workflow** setting existed keeps the author with an examiner.
 
 ### The goal loop
 
