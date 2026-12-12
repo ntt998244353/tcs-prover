@@ -88,7 +88,7 @@ it opens, so connections added or removed in another tab count.
   prompts and the batch the problem goes into stay as they are, and none of them
   is ever saved. Neither is an API key or address: saved settings hold model ids,
   plus each API model's name and connection name to describe it if it is removed.
-- A saved setting that names a removed API model loads that role with GPT 6.2 Sol
+- A saved setting that names a removed API model loads that role with GPT 6.3 Astra
   (which runs through the Codex CLI), and a note in the panel names the role and
   the missing model. The saved settings are not changed, and work as saved again
   once the connection is added back under the same display name.

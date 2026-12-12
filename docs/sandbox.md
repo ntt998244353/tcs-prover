@@ -56,7 +56,7 @@ Linux the folders of the other calls are in `~/.cache/tcs-prover/tmp/`
 writes `/tmp` gets "Read-only file system". (Codex's Linux sandbox would hide a
 folder in `/tmp` that a call may only read; should one be there anyway, such as
 a `CODEX_HOME` in `/tmp`, that call gets an empty `/tmp` of its own, gone when
-each command ends.)
+each command ends, under Codex 0.170; Codex 0.177.3 refuses its writes to `/tmp` instead.)
 
 **More software.** To let models use another toolchain, add its installation
 folder to `TOOLCHAIN_FOLDERS` in `runner/confinement.py`. Add only software,
@@ -165,7 +165,7 @@ model call, with the reason in the activity log.
 
 On Linux Codex confines its commands with bubblewrap (`bwrap`), which it runs
 from `PATH`: TCS Prover gives it the same profile as on macOS (verified with
-Codex 0.170 and bubblewrap 0.9 on Ubuntu 24.04). bubblewrap needs user
+Codex 0.170 and 0.177.3 and bubblewrap 0.9 on Ubuntu 24.04). bubblewrap needs user
 namespaces. TCS Prover tries it once per runner (`bwrap` making an empty
 sandbox); if there is no `bwrap` or it cannot make one, the run keeps the legacy
 modes below. To get the confinement, install bubblewrap (`sudo apt install

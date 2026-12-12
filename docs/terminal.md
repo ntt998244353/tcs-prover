@@ -16,7 +16,7 @@ opens no browser. Without options it uses the built-in defaults (Default
 settings, saved with **Save these settings…**, apply only to the web form): 3
 independent critics per round, one author that works alone with the rotating
 examiners (see below), at most 2 consecutive edited critic passes (the
-second accepts its repaired proof), no time limit, GPT 6.2 Sol at Max for every
+second accepts its repaired proof), no time limit, GPT 6.3 Astra at Max for every
 proof role, the built-in prompts, Standard speed and concise reasoning
 summaries.
 
@@ -72,9 +72,9 @@ python3 web_ui.py statement.md --author-model gpt-6-astra --speed-mode standard
 | `-examinerPeriod N` | `4` | The author's examiner: every N compactions of the author's conversation, `0` to `100`, a fresh session of the author's model examines the whole run and reports to the author. `0`: no examiner. |
 | `-goalLoop LOOP` | `tcs` | Who runs a Codex author's goal loop: `tcs`, TCS Prover (it sends the editable goal continuation after every turn that did not end the goal, and the author ends it with `update_goal`), or `codex`, Codex's built-in goal mode. Claude Code authors always run TCS Prover's loop. |
 | `-thinkingHours HOURS` | `0` | Time limit in hours of the job's active work: `0` (the default) for none, or any positive number. Reaching it stops the proof author; the critic and LaTeX steps after a submission always finish, so an accepted proof is never cut off. Saved work is kept. |
-| `-authorModel MODEL` | `gpt-6.2-sol` | Author model: Codex CLI `gpt-6.2-sol`, `gpt-6.2-astra`, `gpt-6.1-sol`, `gpt-6-astra`, `gpt-6-sol`, or `gpt-6-luna`; Claude Code `claude-fable-5-2`, `claude-fable-5-1`, `claude-opus-5-5`, `claude-sonnet-5-5`, or `claude-haiku-5-5`; or a discovered model's `api:<id>` selection from **Models & API → API connections**. The older `gpt-5.6-sol`, `gpt-5.6-terra`, and `gpt-5.6-luna` are still accepted so saved runs and scripts keep working, but the web page no longer lists them. |
-| `-criticModel MODEL` | `gpt-6.2-sol` | Critic model; same choices as the author. |
-| `-writerModel MODEL` | `gpt-6.2-sol` | LaTeX writer model; same choices as the author. |
+| `-authorModel MODEL` | `gpt-6.3-astra` | Author model: Codex CLI `gpt-6.3-astra`, `gpt-6.2-sol`, `gpt-6.2-astra`, `gpt-6.1-sol`, `gpt-6-astra`, `gpt-6-sol`, or `gpt-6-luna`; Claude Code `claude-fable-5-2`, `claude-fable-5-1`, `claude-opus-5-5`, `claude-sonnet-5-5`, or `claude-haiku-5-5`; or a discovered model's `api:<id>` selection from **Models & API → API connections**. The older `gpt-5.6-sol`, `gpt-5.6-terra`, and `gpt-5.6-luna` are still accepted so saved runs and scripts keep working, but the web page no longer lists them. |
+| `-criticModel MODEL` | `gpt-6.3-astra` | Critic model; same choices as the author. |
+| `-writerModel MODEL` | `gpt-6.3-astra` | LaTeX writer model; same choices as the author. |
 | `-reasoningEffort LEVEL` | `max` | Fallback reasoning for all three roles: `low`, `medium`, `high`, `xhigh`, or `max`. The retired `ultra` is still accepted and runs as `max`. |
 | `-authorEffort LEVEL` | shared effort | Only the author's reasoning. |
 | `-criticEffort LEVEL` | shared effort | Only the critic's reasoning. |

@@ -783,8 +783,8 @@ writes a job's record, `ui/model_calls.py` reads it.
   whole beside itself and swapped in only once complete and synced, so a crash
   leaves it as it was; each line keeps its bytes, the field added at its end; a
   reader that read the file before reads it again from its start), so the list
-  reads no response. Schema versions 1 (Codex 0.160), 2 (0.170) and 3 (0.174)
-  are read (`records.TRACE_SCHEMA_VERSIONS`). Version 3 writes no payload
+  reads no response. Schema versions 1 (Codex 0.160), 2 (0.170) and 3 (0.174, also
+  0.177.3) are read (`records.TRACE_SCHEMA_VERSIONS`). Version 3 writes no payload
   files: every payload is a record of a zstd shard, `payloads/<n:06>.zst`
   (one zstd frame per shard, flushed after each record while Codex writes it),
   in compact JSON, and a prompt (`prepared_prompt`, new in version 3: the core

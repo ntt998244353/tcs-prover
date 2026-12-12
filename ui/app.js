@@ -1484,6 +1484,7 @@ function validateRetrievalSettings({ folder = false } = {}) {
 function updateModelSummary() {
   // Model ids share suffixes ("sol", "luna"), so name every known model.
   const modelNames = new Map([
+    ["gpt-6.3-astra", "6.3 Astra"],
     ["gpt-6.2-sol", "6.2 Sol"], ["gpt-6.2-astra", "6.2 Astra"],
     ["gpt-6.1-sol", "6.1 Sol"], ["gpt-6-astra", "Astra"],
     ["gpt-6-sol", "6 Sol"], ["gpt-6-luna", "6 Luna"],
@@ -4600,10 +4601,10 @@ function render(next) {
   }
   if (reviewReady && (previousPhase !== phase || reviewPending)) {
     syncModelMenus();
-    setChoice(ui.reviewModel, state.reviewModel || "gpt-6.2-sol");
-    setChoice(ui.authorModel, state.authorModel || "gpt-6.2-sol");
-    setChoice(ui.criticModel, state.criticModel || "gpt-6.2-sol");
-    setChoice(ui.writerModel, state.writerModel || "gpt-6.2-sol");
+    setChoice(ui.reviewModel, state.reviewModel || "gpt-6.3-astra");
+    setChoice(ui.authorModel, state.authorModel || "gpt-6.3-astra");
+    setChoice(ui.criticModel, state.criticModel || "gpt-6.3-astra");
+    setChoice(ui.writerModel, state.writerModel || "gpt-6.3-astra");
     ui.reviewEffort.value = state.reviewEffort || "max";
     ui.authorEffort.value = state.authorEffort || state.reasoningEffort || "max";
     ui.criticEffort.value = state.criticEffort || state.reasoningEffort || "max";
@@ -4822,10 +4823,10 @@ function applyComposerSettings(source) {
   const critics = state.workflow?.settings?.critic_count || {};
   const hours = state.workflow?.settings?.thinking_hours || {};
   syncModelMenus();
-  setChoice(ui.reviewModel, source.reviewModel || "gpt-6.2-sol");
-  setChoice(ui.authorModel, source.authorModel || "gpt-6.2-sol");
-  setChoice(ui.criticModel, source.criticModel || "gpt-6.2-sol");
-  setChoice(ui.writerModel, source.writerModel || "gpt-6.2-sol");
+  setChoice(ui.reviewModel, source.reviewModel || "gpt-6.3-astra");
+  setChoice(ui.authorModel, source.authorModel || "gpt-6.3-astra");
+  setChoice(ui.criticModel, source.criticModel || "gpt-6.3-astra");
+  setChoice(ui.writerModel, source.writerModel || "gpt-6.3-astra");
   ui.reviewEffort.value = source.reviewEffort || "max";
   ui.authorEffort.value = source.authorEffort || source.reasoningEffort || "max";
   ui.criticEffort.value = source.criticEffort || source.reasoningEffort || "max";
@@ -6359,10 +6360,10 @@ function syncModelMenus() {
   const replaced = [], roles = ["review", "author", "critic", "writer"];
   for (const role of roles) {
     const select = ui[`${role}Model`];
-    let value = select.value || "gpt-6.2-sol";
+    let value = select.value || "gpt-6.3-astra";
     let row = catalog.find((item) => item.id === value);
     if (!row && value.startsWith("api:")) {
-      value = "gpt-6.2-sol";
+      value = "gpt-6.3-astra";
       row = catalog.find((item) => item.id === value);
       replaced.push(role);
     }
@@ -10636,7 +10637,7 @@ function presetsFormOpened(fresh) {
 }
 
 // Load saved settings (Default settings, or named ones) into the form. A role whose model is gone (an API
-// model removed with its connection, or a model TCS Prover no longer supports) gets GPT 6.2 Sol and keeps its
+// model removed with its connection, or a model TCS Prover no longer supports) gets GPT 6.3 Astra and keeps its
 // reasoning (lowered if that model lacks it), with a note; the saved settings themselves are never changed, so
 // they work again once the connection is added back. The server says which models are gone when it
 // lists the saved settings (unavailable); the menus, read with that list (see openPresetLoad), may
@@ -10651,7 +10652,7 @@ function applyPreset(preset) {
     const listed = (preset.unavailable || []).find((item) => item.role === role);
     const gone = listed || (model.startsWith("api:") && Array.isArray(catalog) && !catalog.some((row) => row.id === model));
     if (!gone) continue;
-    settings[`${role}Model`] = "gpt-6.2-sol";
+    settings[`${role}Model`] = "gpt-6.3-astra";
     missing.push({ role, label: listed?.label || preset.labels?.[model] || model });
   }
   applyComposerSettings(settings);
@@ -10669,7 +10670,7 @@ function presetMissingText(missing) {
   const roles = { review: "reviewer", author: "author", critic: "critic", writer: "writer",
     ...Object.fromEntries(missing.filter(({ role }) => /^member\d+$/.test(role))
       .map(({ role }) => [role, `author subagent ${role.slice(6)}`])) };
-  const fallback = "GPT 6.2 Sol, which runs through the Codex CLI. The saved settings are unchanged.";
+  const fallback = "GPT 6.3 Astra, which runs through the Codex CLI. The saved settings are unchanged.";
   if (missing.length === 1) {
     const [{ role, label }] = missing;
     return `${roles[role][0].toUpperCase()}${roles[role].slice(1)} model not available (${label}), so the ${roles[role]} `
@@ -11077,7 +11078,7 @@ function presetRow(preset) {
         + "settings can be read."));
     }
     for (const missing of preset.unavailable || []) {
-      copy.append(presetElement("p", "preset-row-warning", `${missing.text}; it loads GPT 6.2 Sol instead.`));
+      copy.append(presetElement("p", "preset-row-warning", `${missing.text}; it loads GPT 6.3 Astra instead.`));
     }
   }
   if (confirming) {

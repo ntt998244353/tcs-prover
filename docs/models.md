@@ -3,8 +3,10 @@
 Every role (statement reviewer, proof author, critic, LaTeX writer) runs through
 one of two programs on your computer: the **Codex CLI** (the default) or
 **Claude Code**. They provide the author's conversation and every model call.
-GPT 6.2 Sol at Max reasoning and Standard speed is the default for every role (GPT 6.2 needs the Codex CLI
-0.170 or later: older versions refuse it with a ChatGPT sign-in). The author's
+GPT 6.3 Astra at Max reasoning and Standard speed is the default for every role. GPT 6.3 Astra needs the
+Codex CLI 0.177.3 or later, the first release whose model list has it; GPT 6.2 needs 0.170 or later (older
+versions refuse it with a ChatGPT sign-in). GPT 6.3 Astra costs four times GPT 6.2 Sol per token and has a
+272K-token context window (GPT 6.2 Sol: 500K); choose GPT 6.2 Sol for a cheaper run. The author's
 own subagents (**Parallel agents** 2 or more) and its examiner run the author's
 model (see [the author](workflow.md#the-author)).
 
@@ -16,7 +18,7 @@ API connection; each model offers only the reasoning levels it supports.
 
 | Source | Models | Needs |
 | --- | --- | --- |
-| Codex CLI | `gpt-6.2-sol` (GPT 6.2 Sol, the default), `gpt-6.2-astra`, `gpt-6.1-sol`, `gpt-6-astra`, `gpt-6-sol`, `gpt-6-luna` | the Codex CLI, signed in with ChatGPT (on the Setup page, or `codex login`) |
+| Codex CLI | `gpt-6.3-astra` (GPT 6.3 Astra, the default), `gpt-6.2-sol`, `gpt-6.2-astra`, `gpt-6.1-sol`, `gpt-6-astra`, `gpt-6-sol`, `gpt-6-luna` | the Codex CLI, signed in with ChatGPT (on the Setup page, or `codex login`) |
 | Claude Code | `claude-fable-5-2` (Claude Fable 5.2), `claude-fable-5-1`, `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5` | Claude Code, signed in with your Claude subscription |
 | API connection | the models your endpoint lists | a saved key, and the program for its format installed but not signed in: OpenAI format through the Codex CLI, Anthropic format through Claude Code |
 
