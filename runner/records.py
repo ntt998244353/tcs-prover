@@ -25,12 +25,14 @@ older record's are made so when it is next opened, Record), every file 0600:
   payloads.jsonl (where each of its payload files went), manifest.json and trace.jsonl.gz (byte copies);
 - codex-trace/<label>/: Codex's raw trace while its process runs; a payload file goes once its stored copy rebuilds
   byte for byte, the rest of the bundle when the process has ended and its copy is verified (raw files of a trace
-  format this code does not recognize are kept, and their calls marked "trace format not recognized");
+  format this code does not recognize are kept, and their calls marked "trace format not recognized"; a bundle of
+  version 3, whose payloads are records of zstd shards, goes once all of it is stored, ShardPayloads);
 - claude/<label>.json (who the process was), claude/<label>.jsonl while the CLI runs, claude/<label>.jsonl.gz after;
 - sources/codex/<thread>/, sources/claude/<project>/: copied session files; sources/web-cutoff/: a web-cutoff run's
   author sessions and discovery folders;
 - transcript/: the latest snapshot of transcript.jsonl (transcript.jsonl.gz), job-settings.json and prompts/.
-Only the standard library compresses (gzip): no new dependency.
+Only the standard library compresses (gzip) and decodes (Codex 0.174's zstd shards: runner/zstd_decode.py, pure
+Python): no new dependency.
 """
 
 import contextlib
@@ -43,12 +45,14 @@ from pathlib import Path
 import re
 import shutil
 import stat
+import struct
 import threading
 import time
 import uuid
 import zlib
 
 from runner import providers
+from runner import zstd_decode
 
 try:
     import fcntl
@@ -65,12 +69,27 @@ RECORD_ENV = "TCS_PROVER_RECORD"
 RECORDS = "records"
 # Codex's opt-in trace (codex-rs/rollout-trace): a root folder in which each root session writes one bundle
 # trace-<trace id>-<thread id>/ (manifest.json, trace.jsonl, payloads/<n>.json), its spawned subagents in the same
-# bundle. Bundles of manifest and event schema versions 1 (Codex 0.160) and 2 (Codex 0.170) are understood
-# (TRACE_SCHEMA_VERSIONS). Version 2 adds four events (recording_completed, thread_resumed, history_item_accepted,
-# stdin_target_resolved) and a field of tool calls; its model request, response and compaction events and its payload
-# files are those of version 1 (raw_event.rs, bundle.rs and payload.rs at the tags rust-v0.160.0 and rust-v0.170.0).
+# bundle. Bundles of manifest and event schema versions 1 (Codex 0.160), 2 (Codex 0.170) and 3 (Codex 0.174) are
+# understood (TRACE_SCHEMA_VERSIONS). Version 2 adds four events (recording_completed, thread_resumed,
+# history_item_accepted, stdin_target_resolved) and a field of tool calls; its model request, response and compaction
+# events and its payload files are those of version 1 (raw_event.rs, bundle.rs and payload.rs at the tags
+# rust-v0.160.0 and rust-v0.170.0). Version 3 keeps those events (a model request's start adds its prepared prompt,
+# the core prompt before provider formatting, and the context of an untraced warmup) and writes no payload files:
+# each payload is a record of a zstd shard, payloads/<n:06>.zst, named by its raw_payload_id and shard
+# (SHARDED_SCHEMA_VERSIONS, ShardPayloads), in compact JSON; a prompt, and a payload over Codex's size limit or with
+# an image, is a layout of JSON fragments whose slots hold other payloads, its "parts" (each written once in the
+# bundle and named by every payload that holds it); a payload over the limit is truncated or omitted, as its
+# "capture" says (shard.rs, payload.rs and writer.rs at rust-v0.174.0).
 TRACE_ROOT_ENV = "CODEX_ROLLOUT_TRACE_ROOT"
-TRACE_SCHEMA_VERSIONS = (1, 2)
+TRACE_SCHEMA_VERSIONS = (1, 2, 3)
+SHARDED_SCHEMA_VERSIONS = (3,)
+# The decoded shards of a version-3 bundle kept in memory (ShardPayloads, about 8 MB each); a record of another shard
+# is decoded again from that shard's start.
+KEPT_SHARDS = 3
+# The payload of a version-3 reference, stored as a version 1 or 2 payload file would be: raw_payload:<n> is
+# payloads/<n>.json.
+_SHARD_PAYLOAD = re.compile(r"raw_payload:(\d{1,20})\Z")
+_SHARD_FILE = re.compile(r"(\d{6,20})\.zst\Z")
 SCHEMA_VERSION = 1
 # How often the trace of a running Codex process is read for requests that ended (seconds).
 TRACE_POLL_SECONDS = 5
@@ -92,6 +111,9 @@ SESSION_META_BYTES = 4 * 1024 * 1024
 # Payload kinds whose JSON is stored as a skeleton plus items (each item once): a request's input, instructions and
 # tools; a response's output items.
 REQUEST_KINDS = ("inference_request", "compaction_request")
+# Payload kinds whose input list is stored as a change to the previous one of the thread: a request's input (one chain
+# for both request kinds), and a version-3 prepared prompt's (its own chain).
+INPUT_CHAIN_KINDS = (*REQUEST_KINDS, "prepared_prompt")
 RESPONSE_KINDS = ("inference_response",)
 # Trace events that start and end a model request: {start: (kind, request field)} and {end: (status, response field)}.
 REQUEST_STARTS = {"inference_started": "request", "compaction_request_started": "compaction"}
@@ -536,6 +558,28 @@ class CallLog:
             self.read()
             return ids
 
+    def replace(self, lines):
+        """Write ``lines`` ({id: line without its id}) in place of the lines with those ids, which keep their ids and
+        places; the caller holds the record's lock. The file is written again whole beside itself and replaces itself
+        only once complete and synced (write_atomic()), so a crash leaves it as it was; every other line keeps its
+        bytes, and a reader that read the file before reads it again from its start."""
+
+        if not lines:
+            return
+        with self._lock:
+            data = self.path.read_bytes()
+            rows = data.split(b"\n")
+            for index, raw in enumerate(rows):
+                try:
+                    value = json.loads(raw)
+                except (ValueError, UnicodeError, RecursionError):
+                    continue  # Cut short by a crash, or empty: kept as it is.
+                if isinstance(value, dict) and value.get("id") in lines:
+                    rows[index] = json.dumps({"id": value["id"], **lines[value["id"]]}, ensure_ascii=False,
+                                             separators=(",", ":")).encode()
+            write_atomic(self.path, b"\n".join(rows))
+            self.read()
+
 
 class Record:
     """One job's record folder (see the module's description). Opening one (by a route, the Records list, a runner,
@@ -618,17 +662,20 @@ PAYLOAD_PARTS = {
     "inference_response": (("output_items",), ()),
     "compaction_response": (("output_items",), ()),
     "compaction_checkpoint": (("input_history", "replacement_history"), ()),
+    "prepared_prompt": (("input",), ("tools", "base_instructions")),
 }
 
 
-def split_payload(raw, kind, previous=None):
+def split_payload(raw, kind, previous=None, form="pretty"):
     """How one trace payload is stored: (store, input, {sha256: bytes}); rebuild_payload() gives the bytes back.
 
     A payload of a kind in PAYLOAD_PARTS becomes store {"skeleton": sha, "lists": {field: [sha, ...]}, "values":
-    {field: sha}}: its skeleton is the payload with those fields set to null, which keeps their place. A request's
-    input list is returned apart (``input``): [sha, ...], or {"base": path, "keep": n, "add": [sha, ...]} when
-    ``previous`` (the path and input of the thread's previous request) starts the same way; its store names the input
-    as "input". Anything else, and JSON this cannot read, is {"object": sha} of the exact bytes.
+    {field: sha}}: its skeleton is the payload with those fields set to null, which keeps their place. The input list
+    of a kind in INPUT_CHAIN_KINDS is returned apart (``input``): [sha, ...], or {"base": path, "keep": n, "add":
+    [sha, ...]} when ``previous`` (the path and input of the thread's previous one) starts the same way; its store
+    names the input as "input". Anything else, and JSON this cannot read, is {"object": sha} of the exact bytes.
+    ``form`` is how Codex wrote the payload: "pretty" (a payload file of versions 1 and 2) or "compact" (a shard
+    record of version 3), which the store says ("form") when it is not "pretty".
     """
 
     blobs = {}
@@ -642,7 +689,7 @@ def split_payload(raw, kind, previous=None):
         return {"object": sha}, None, {sha: raw}
     lists, values = parts
     skeleton = dict(value)
-    store, refs = {"lists": {}, "values": {}}, None
+    store, refs = {"lists": {}, "values": {}, **({"form": form} if form != "pretty" else {})}, None
     for field in lists:
         items = value.get(field)
         if not isinstance(items, list):
@@ -653,7 +700,7 @@ def split_payload(raw, kind, previous=None):
             shas.append(_sha(data))
             blobs[shas[-1]] = data
         skeleton[field] = None
-        if field == "input" and kind in REQUEST_KINDS:
+        if field == "input" and kind in INPUT_CHAIN_KINDS:
             refs = shas
             if previous is not None and previous[1]:
                 keep = 0
@@ -685,7 +732,8 @@ def rebuild_payload(objects, store, input_list=None):
 
     if "object" in store:
         return objects.get(store["object"])
-    return pretty(payload_value(objects, store, input_list))
+    value = payload_value(objects, store, input_list)
+    return compact(value) if store.get("form") == "compact" else pretty(value)
 
 
 def payload_value(objects, store, input_list=None):
@@ -914,6 +962,114 @@ def _fill_reasoning(record):
         _FILLED.add(key)
 
 
+class ShardPayloads:
+    """The payload bodies of a version-3 trace bundle (Codex 0.174, codex-rs/rollout-trace/src/shard.rs).
+
+    Each payloads/<n:06>.zst is one zstd frame of records (u16 little-endian id length, u64 little-endian body length,
+    the id, the body), flushed after each record while Codex writes it and finished when the shard is full or the
+    recording ends; a shard never grows once finished. A shard is decoded as it grows (zstd_decode.StreamDecoder, pure
+    Python): each read feeds only the bytes Codex added since the last one. The decoded bytes of the KEPT_SHARDS
+    shards read last are kept; a record of another shard is decoded again from that shard's start. A shard that is not
+    one raises ValueError (zstd_decode.ZstdError is one).
+    """
+
+    def __init__(self, bundle):
+        self.folder = Path(bundle) / "payloads"
+        self._shards = {}  # number -> what was decoded of it, the most recently read last
+        self._finished = {}  # number -> the ids a finished shard holds (kept after its bytes are let go)
+
+    def numbers(self):
+        """The shards the bundle holds now, in order."""
+
+        try:
+            names = [path.name for path in self.folder.iterdir()]
+        except OSError:
+            return []
+        return sorted(int(match.group(1)) for match in map(_SHARD_FILE.match, names) if match)
+
+    def _read(self, number):
+        """What is decoded of shard ``number``, read up to the end of its file now."""
+
+        state = self._shards.pop(number, None)
+        if state is None:
+            state = {"decoder": zstd_decode.StreamDecoder(), "offset": 0, "data": bytearray(), "parsed": 0,
+                     "records": {}, "sealed": False}
+        self._shards[number] = state
+        while len(self._shards) > KEPT_SHARDS:
+            self._shards.pop(next(iter(self._shards)))
+        if not state["sealed"]:
+            with open(self.folder / f"{number:06d}.zst", "rb") as stream:
+                stream.seek(state["offset"])
+                data = stream.read()
+            state["offset"] += len(data)
+            if data:
+                state["data"] += state["decoder"].feed(data)
+                state["sealed"] = state["decoder"].sealed
+            self._parse(state, number)
+            if state["sealed"]:
+                self._finished[number] = frozenset(state["records"])
+        return state
+
+    @staticmethod
+    def _parse(state, number):
+        data, offset, found = state["data"], state["parsed"], state["records"]
+        while len(data) - offset >= 10:
+            id_length, body_length = struct.unpack_from("<HQ", data, offset)
+            start = offset + 10 + id_length
+            end = start + body_length
+            if end > len(data):
+                break
+            identity = bytes(data[offset + 10:start]).decode("utf-8")
+            if identity in found:
+                raise ValueError(f"Payload {identity} appears twice in shard {number}.")
+            found[identity] = (start, end)
+            offset = end
+        state["parsed"] = offset
+        if state["sealed"] and offset != len(data):
+            raise ValueError(f"Shard {number} ends inside a record.")
+
+    def body(self, identity, number):
+        """The body of one record (KeyError when shard ``number`` does not hold it now, OSError when it is missing)."""
+
+        if not isinstance(number, int) or isinstance(number, bool) or number < 1:
+            raise KeyError(identity)
+        state = self._shards.get(number)
+        if state is None or identity not in state["records"]:
+            state = self._read(number)
+        else:
+            self._shards[number] = self._shards.pop(number)  # Read last.
+        start, end = state["records"][identity]
+        return bytes(state["data"][start:end])
+
+    def ids(self, number):
+        """The ids of the records shard ``number`` holds now (a finished shard's without decoding it again)."""
+
+        found = self._finished.get(number)
+        return found if found is not None else frozenset(self._read(number)["records"])
+
+
+def shard_payload_path(reference):
+    """Where a version-3 payload reference is stored, as a version 1 or 2 payload file would be: raw_payload:<n> at
+    payloads/<n>.json; None for an id of another form."""
+
+    match = _SHARD_PAYLOAD.match(str(reference.get("raw_payload_id") or "")) if isinstance(reference, dict) else None
+    return f"payloads/{int(match.group(1))}.json" if match else None
+
+
+def _payload_ids(reference):
+    """The ids of a version-3 reference and of all its parts."""
+
+    pending, found = [reference], set()
+    while pending:
+        item = pending.pop()
+        if isinstance(item, dict):
+            if isinstance(item.get("raw_payload_id"), str):
+                found.add(item["raw_payload_id"])
+            if isinstance(item.get("parts"), list):
+                pending.extend(item["parts"])
+    return found
+
+
 class TraceIngest:
     """Stores one raw trace bundle (codex-trace/<label>/trace-<id>-<thread>/) into the record as Codex writes it.
 
@@ -924,7 +1080,16 @@ class TraceIngest:
     bundle's manifest.json and trace.jsonl and removes the raw bundle once those copies read back. A bundle whose
     manifest or events are not of TRACE_SCHEMA_VERSIONS is left as it is; its requests get lines with status "trace
     format not recognized" as their starts are read, and the record's problems say so as soon as a running process's
-    bundle is found to be one (its raw files then grow with the process).
+    bundle is found to be one (its raw files then grow with the process). Such a line is replaced in place by the
+    request's full line once a later build reads the bundle (CallLog.replace()).
+
+    A version-3 bundle (SHARDED_SCHEMA_VERSIONS) has no payload files: each payload an event names is put together
+    from the records of its shards (_assemble(): a layout's parts in their slots, as Codex's PayloadReader does) and
+    stored as a version-2 payload file of the same bytes would be (shard_payload_path(), in compact form), its stored
+    copy rebuilt and compared at once. The exact bytes of each part are kept in the record's store and found again by
+    id, so a prompt that names parts written hours before never decodes their shard again. Its shards go with the
+    rest of the bundle once every record they hold is in the record: a payload's own, a part of one, or one no event
+    named (stored as "unreferenced").
     """
 
     def __init__(self, record, label, raw):
@@ -935,9 +1100,20 @@ class TraceIngest:
         self.agents = {}  # thread id -> agent path
         self.inputs = {}  # thread id -> (path, [sha]) of its latest request
         self.full_inputs = {}  # request path -> (path, [sha]) stored by this process
-        self.ended = {line.get("callId") for line in record.calls.read()
-                      if line.get("process") == label and line.get("bundle") == self.raw.name}
+        self.ended, self.placeholders = set(), {}  # placeholders: callId -> id of its "not recognized" line
+        for line in record.calls.read():
+            if line.get("process") == label and line.get("bundle") == self.raw.name:
+                self.ended.add(line.get("callId"))
+                if line.get("status") == "trace format not recognized" and line.get("kind") != "process":
+                    self.placeholders[line.get("callId")] = line["id"]
         self.recognized = None
+        self.sharded = False  # A version-3 bundle (SHARDED_SCHEMA_VERSIONS).
+        self.shards = None  # Its ShardPayloads.
+        self.part_shas = {}  # raw_payload_id -> sha256 of a part's exact bytes, kept in the record's store
+        self.kept_ids = set()  # the ids of the records the record holds (a stored payload's own and its parts)
+        self.unkept = set()  # payloads that could not be stored or did not read back: the raw bundle stays
+        self.damage = None  # why a shard could not be read: the raw bundle stays
+        self._pending = set()  # the paths of the payloads stored in this step, before stored.add() writes them
         self.unrecognized = []  # request starts of a bundle of an unknown format not given a line yet
         self.starts = 0  # how many request starts of an unknown format were read
         self.said = False  # whether the record's problems say that this bundle's format is not recognized
@@ -949,7 +1125,9 @@ class TraceIngest:
         manifest = read_json(self.raw / "manifest.json")
         if manifest is None:
             return None  # Not written yet (or unreadable: finish() decides).
-        return isinstance(manifest, dict) and manifest.get("schema_version") in TRACE_SCHEMA_VERSIONS
+        version = manifest.get("schema_version") if isinstance(manifest, dict) else None
+        self.sharded = version in SHARDED_SCHEMA_VERSIONS
+        return isinstance(manifest, dict) and version in TRACE_SCHEMA_VERSIONS
 
     def step(self, final=False):
         """Store what the bundle holds now; with ``final`` (the process ended) everything, then remove it."""
@@ -959,6 +1137,8 @@ class TraceIngest:
             if self.recognized is None and not final:
                 return
             self.recognized = bool(self.recognized)
+            if self.recognized and self.sharded:
+                self.shards = ShardPayloads(self.raw)
         try:
             with open(self.raw / "trace.jsonl", "rb") as stream:
                 stream.seek(self.offset)
@@ -982,7 +1162,8 @@ class TraceIngest:
             calls, entries = [], []
             for event in events:
                 if not self.recognized or not isinstance(event, dict) \
-                        or event.get("schema_version") not in TRACE_SCHEMA_VERSIONS:
+                        or event.get("schema_version") not in TRACE_SCHEMA_VERSIONS \
+                        or (event.get("schema_version") in SHARDED_SCHEMA_VERSIONS) != self.sharded:
                     self.recognized = False
                     self._note_unrecognized(event)
                     continue
@@ -1005,7 +1186,12 @@ class TraceIngest:
                     if reasoning is not None:
                         call["reasoning"] = reasoning
             if calls:
-                self.record.calls.append(calls)
+                # A request a build that could not read the bundle gave a "not recognized" line: its line now.
+                replaced = {self.placeholders.pop(call["callId"]): call for call in calls
+                            if call.get("callId") in self.placeholders}
+                replacing = {id(call) for call in replaced.values()}
+                self.record.calls.append([call for call in calls if id(call) not in replacing])
+                self.record.calls.replace(replaced)
                 self.ended.update(call["callId"] for call in calls)
                 for call in calls:
                     self._count_usage(call)
@@ -1040,35 +1226,134 @@ class TraceIngest:
         self.unrecognized = []
 
     def _payload(self, reference, entries, thread=None):
-        """Store the payload file an event names (once); return its path or None."""
+        """Store the payload an event names (once): a payload file, or a version-3 payload put together from its
+        shards; return its path or None."""
 
         if not isinstance(reference, dict) or not isinstance(reference.get("path"), str):
             return None
         path = reference["path"]
-        if path in self.stored.entries or any(entry["path"] == path for entry in entries):
+        if path in self.stored.entries or path in self._pending:
+            if self.sharded:  # Stored by an earlier runner, or earlier here: with its parts, if it was whole.
+                entry = self.stored.entries.get(path) or {}
+                self.kept_ids.update(_payload_ids(reference) if entry.get("complete", True)
+                                     else {reference.get("raw_payload_id")})
             return path
         kind = (reference.get("kind") or {}).get("type") if isinstance(reference.get("kind"), dict) else None
-        try:
-            source = self.raw.joinpath(*path.split("/"))
-            if source.resolve().parent != (self.raw / "payloads").resolve():
+        if self.sharded:
+            used = set()
+            try:
+                raw, complete = self._assemble(reference, used)
+            except (KeyError, OSError, ValueError, RecursionError) as exc:
+                self._damaged(reference, exc)
                 return None
-            raw = source.read_bytes()
-        except (OSError, ValueError):
-            return None
-        previous = self.inputs.get(thread) if kind in REQUEST_KINDS else None
-        store, refs, blobs = split_payload(raw, kind, previous)
+            if raw is None:
+                return None  # Omitted by Codex's size limit: nothing was kept of it.
+        else:
+            try:
+                source = self.raw.joinpath(*path.split("/"))
+                if source.resolve().parent != (self.raw / "payloads").resolve():
+                    return None
+                raw = source.read_bytes()
+            except (OSError, ValueError):
+                return None
+        chain = thread if kind in REQUEST_KINDS else (thread, kind)
+        previous = self.inputs.get(chain) if kind in INPUT_CHAIN_KINDS else None
+        store, refs, blobs = split_payload(raw, kind, previous, "compact" if self.sharded else "pretty")
         self.record.store(blobs)
         entry = {"path": path, "kind": kind, "sha256": _sha(raw), "size": len(raw), "store": store,
                  **({"thread": thread} if thread else {}), **({"input": refs} if refs is not None else {})}
-        entries.append(entry)
+        full = None
         if refs is not None:
             full = refs if isinstance(refs, list) else previous[1][:refs["keep"]] + refs["add"]
-            self.inputs[thread] = self.full_inputs[path] = (path, full)
+        if self.sharded:
+            if not complete:
+                entry["complete"] = False  # Truncated, or a part of it was not kept (its slot holds null).
+            # Rebuilt and compared now: there is no file to read it again from.
+            try:
+                rebuilt = rebuild_payload(self.record.objects, store, full)
+            except (KeyError, ValueError, OSError, EOFError, gzip.BadGzipFile):
+                rebuilt = None
+            if rebuilt is None or _sha(rebuilt) != entry["sha256"]:
+                self.record.store({entry["sha256"]: raw})
+                entry.update(store={"object": entry["sha256"]}, exact=False, **({"input": full} if full else {}))
+            self.kept_ids.update(used)
+        entries.append(entry)
+        self._pending.add(path)
+        if refs is not None:
+            self.inputs[chain] = self.full_inputs[path] = (path, full)
         return path
 
-    def _verify(self, entries):
-        """Rebuild each new payload from the record; keep the exact bytes of one that differs; remove the files."""
+    def _assemble(self, reference, used, top=True):
+        """The bytes of a version-3 payload as Codex captured it, and whether they are whole: (bytes, complete), or
+        (None, False) when nothing of it was kept. A layout's parts go into its slots (PayloadReader.assemble in
+        shard.rs); a part not kept whole fills its slot with null, as Codex's reader does; a truncated payload is its
+        kept prefix. ``used`` gets the id of every record put in. KeyError, OSError or ValueError when a shard cannot
+        give it."""
 
+        capture = reference.get("capture")
+        status = capture.get("status", "complete") if isinstance(capture, dict) else "complete"
+        identity, shard, parts = reference.get("raw_payload_id"), reference.get("shard"), reference.get("parts") or []
+        if shard is None or status != "complete" and (not top or status == "omitted"):
+            return (None, False) if top else (b"null", False)
+        body = self._body(identity, shard, part=not top)
+        used.add(identity)
+        if not parts:
+            return body, status == "complete"
+        fragments = json.loads(body)
+        if not isinstance(fragments, list) or len(fragments) != len(parts) + 1 \
+                or not all(isinstance(fragment, str) for fragment in fragments):
+            raise ValueError(f"The layout of payload {identity} does not fit its parts.")
+        pieces, complete = [fragments[0].encode("utf-8")], status == "complete"
+        for part, suffix in zip(parts, fragments[1:]):
+            data, whole = self._assemble(part, used, top=False) if isinstance(part, dict) else (b"null", False)
+            pieces += [data, suffix.encode("utf-8")]
+            complete = complete and whole
+        return b"".join(pieces), complete
+
+    def _body(self, identity, shard, part=False):
+        """One record's body. A part's exact bytes are kept in the record's store and found there by id after."""
+
+        sha = self.part_shas.get(identity)
+        if sha is not None:
+            data = self.record.objects.get(sha)
+            if data is not None:
+                return data
+        data = self.shards.body(identity, shard)
+        if part:
+            sha = _sha(data)
+            self.record.store({sha: data})
+            self.part_shas[identity] = sha
+        return data
+
+    def _damaged(self, reference, exc):
+        """A version-3 payload could not be read from its shards: its call has no payload there, the raw bundle stays,
+        and the record's problems say so once."""
+
+        if isinstance(reference, dict) and isinstance(reference.get("path"), str):
+            self.unkept.add(reference["path"])
+        if self.damage is None:
+            self.damage = f"{type(exc).__name__}: {exc}"
+            note_problem(self.record, f"A payload of Codex process {self.label}'s trace could not be read from its "
+                                      f"shards ({self.damage}); its raw files are kept.")
+
+    def _shard_reference(self, value):
+        """A version-3 event's value with each payload reference given the path it is stored at."""
+
+        if isinstance(value, list):
+            return [self._shard_reference(item) for item in value]
+        if not isinstance(value, dict) or "raw_payload_id" not in value:
+            return value
+        path = shard_payload_path(value)
+        if path is None:
+            self.unkept.add(str(value.get("raw_payload_id")))  # An id of a form this code does not store.
+        return {**value, "path": path}
+
+    def _verify(self, entries):
+        """Rebuild each new payload from the record; keep the exact bytes of one that differs; remove the files. A
+        version-3 payload was rebuilt and compared when it was stored (_payload()): there is no file to remove."""
+
+        if self.sharded:
+            return
         fixes = []
         for entry in entries:
             source = self.raw.joinpath(*entry["path"].split("/"))
@@ -1100,6 +1385,8 @@ class TraceIngest:
         payload = event.get("payload")
         if not isinstance(payload, dict):
             return
+        if self.sharded:
+            payload = {key: self._shard_reference(value) for key, value in payload.items()}
         kind = payload.get("type")
         thread = payload.get("thread_id") or event.get("thread_id")
         for value in payload.values():
@@ -1111,7 +1398,7 @@ class TraceIngest:
             self.agents[payload["thread_id"]] = payload.get("agent_path")
         elif kind in REQUEST_STARTS:
             identity = payload.get("inference_call_id") or payload.get("compaction_request_id")
-            if not isinstance(identity, str) or identity in self.ended:
+            if not isinstance(identity, str) or identity in self.ended and identity not in self.placeholders:
                 return
             request = payload.get("request_payload") or {}
             self.open[identity] = {
@@ -1162,11 +1449,25 @@ class TraceIngest:
             self.open.pop(identity)
         entries = []
         payloads = self.raw / "payloads"
-        for path in sorted(payloads.glob("*.json")) if payloads.is_dir() else ():
+        for path in sorted(payloads.glob("*.json")) if payloads.is_dir() and not self.sharded else ():
             relative = f"payloads/{path.name}"
             if relative not in self.stored.entries:
                 # Written, but no event names it (the process ended between the two).
                 self._payload({"raw_payload_id": "", "path": relative, "kind": {"type": "unreferenced"}}, entries)
+        if self.sharded:
+            # Every record of the shards that no stored payload holds: written, but no event names it (the process
+            # ended between the two), or a part of a payload Codex's size limit left out.
+            try:
+                for number in self.shards.numbers():
+                    for identity in sorted(self.shards.ids(number) - self.kept_ids):
+                        reference = {"raw_payload_id": identity, "kind": {"type": "unreferenced"}, "shard": number}
+                        reference["path"] = shard_payload_path(reference)
+                        if reference["path"] is None:
+                            self.unkept.add(identity)
+                        else:
+                            self._payload(reference, entries)
+            except (KeyError, OSError, ValueError) as exc:
+                self._damaged(None, exc)
         if entries:
             self.stored.add(entries)
             self._verify(entries)
@@ -1186,6 +1487,8 @@ class TraceIngest:
             return
         if any(self.raw.joinpath(*path.split("/")).exists() for path in self.stored.entries):
             return  # A payload the record could not rebuild stays with its bundle.
+        if self.sharded and (self.unkept or self.damage is not None):
+            return  # A version-3 bundle whose shards hold what the record does not stays as it is.
         shutil.rmtree(self.raw, ignore_errors=True)
 
 

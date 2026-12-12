@@ -19,6 +19,7 @@ workflows/
 runner/
   providers.py              Model registry and the private API model store
   records.py                The record of every model call: store, Codex trace ingest, session copies
+  zstd_decode.py            Pure-Python zstd decoder for Codex 0.174's trace shards (standard library only)
   claude_cli.py             Claude Code transport for structured roles and the author
   confinement.py            Per-run read/write confinement of model processes (macOS)
   proof_handoff.py          Verified capture of an author's PROOF_FILE
@@ -782,11 +783,34 @@ writes a job's record, `ui/model_calls.py` reads it.
   whole beside itself and swapped in only once complete and synced, so a crash
   leaves it as it was; each line keeps its bytes, the field added at its end; a
   reader that read the file before reads it again from its start), so the list
-  reads no response. A bundle whose manifest or events are not of
-  schema version 1 (a later Codex: the installed one updates itself) stays as
-  it is, its requests marked `trace format not recognized` as their starts are
-  read, and the record's problems say so as soon as a running process's bundle
-  is found to be one, since its raw files then grow with the process. A
+  reads no response. Schema versions 1 (Codex 0.160), 2 (0.170) and 3 (0.174)
+  are read (`records.TRACE_SCHEMA_VERSIONS`). Version 3 writes no payload
+  files: every payload is a record of a zstd shard, `payloads/<n:06>.zst`
+  (one zstd frame per shard, flushed after each record while Codex writes it),
+  in compact JSON, and a prompt (`prepared_prompt`, new in version 3: the core
+  prompt before provider formatting) or a payload over Codex's size limit is a
+  layout of JSON fragments whose slots hold other payloads, each written once
+  in the bundle. TCS Prover decodes the shards with the standard library only
+  (`runner/zstd_decode.py`, a pure-Python zstd decoder that resumes where it
+  stopped as a shard grows; `records.ShardPayloads`), puts each payload an
+  event names together from its records (`TraceIngest._assemble()`, as
+  Codex's own reader does) and stores it as a version-2 payload file of the
+  same bytes would be (`raw_payload:<n>` at `payloads/<n>.json`, `"form":
+  "compact"`), compared byte for byte at once. A part's exact bytes are kept in
+  the record's store and found again by id, so a prompt that names items
+  written hours before never decodes their shard again. A payload Codex
+  truncated keeps its kept prefix (`"complete": false`; a part it left out
+  fills its slot with `null`, as in Codex's reader); one it omitted has none.
+  The shards go with the rest of the bundle once every record they hold is in
+  the record (a record no event named is stored as `unreferenced`); a shard
+  that does not decode keeps the raw bundle and the record's problems say so.
+  A bundle whose manifest or events are of another schema version (a later
+  Codex: the installed one updates itself) stays as it is, its requests marked
+  `trace format not recognized` as their starts are read, and the record's
+  problems say so as soon as a running process's bundle is found to be one,
+  since its raw files then grow with the process. A later build that reads it
+  writes each such request's full line in place of that one, with the same id
+  and place (`CallLog.replace()`). A
   process's trace folder is held with a `.claim` lock
   while it runs; at the next start (`records.store_leftovers()`: every runner,
   review worker and reply turn of the job, the server for every record when it

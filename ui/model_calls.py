@@ -529,10 +529,12 @@ def _nested_calls(record, line, bundle, call_id):
 
 
 def _stored_json(bundle, reference):
-    if not isinstance(reference, dict) or not isinstance(reference.get("path"), str):
+    # A version-3 reference (Codex 0.174) names no file: its payload is stored where shard_payload_path() says.
+    path = reference.get("path") or records.shard_payload_path(reference) if isinstance(reference, dict) else None
+    if not isinstance(path, str):
         return None
     try:
-        return _json(bundle.payload(reference["path"]))
+        return _json(bundle.payload(path))
     except (KeyError, ValueError, OSError, EOFError, gzip.BadGzipFile):
         return None
 
