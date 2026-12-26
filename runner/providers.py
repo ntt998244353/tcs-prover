@@ -25,12 +25,12 @@ import unicodedata
 from urllib.parse import urlsplit
 
 
-CODEX, CLAUDE, API = "codex", "claude", "api"
+CODEX, CLAUDE, AGY, API = "codex", "claude", "agy", "api"
 OPENAI_FORMAT, ANTHROPIC_FORMAT = "openai", "anthropic"
 FORMATS = (OPENAI_FORMAT, ANTHROPIC_FORMAT)
-# The source menus' names. Every text that names one of the two programs uses the same name
+# The source menus' names. Every text that names one of the programs uses the same name
 # (earlier versions called Claude Code "Claude CLI").
-PROVIDER_LABELS = {CODEX: "Codex CLI", CLAUDE: "Claude Code", API: "API"}
+PROVIDER_LABELS = {CODEX: "Codex CLI", CLAUDE: "Claude Code", AGY: "Antigravity CLI", API: "API"}
 # The CLI each API wire format runs through (harness_for_format()).
 FORMAT_HARNESSES = {OPENAI_FORMAT: CODEX, ANTHROPIC_FORMAT: CLAUDE}
 
@@ -41,6 +41,8 @@ CODEX_EFFORTS = ("low", "medium", "high", "xhigh", "max")
 RETIRED_EFFORTS = {"ultra": "max"}
 # `claude --effort` levels; API models in either format offer the same five.
 CLAUDE_EFFORTS = ("low", "medium", "high", "xhigh", "max")
+AGY_EFFORTS = ("low", "medium", "high", "xhigh")
+AGY_THREE_EFFORTS = ("low", "medium", "high")
 API_EFFORTS = {OPENAI_FORMAT: ("low", "medium", "high", "xhigh", "max"), ANTHROPIC_FORMAT: CLAUDE_EFFORTS}
 DEFAULT_EFFORT = "max"
 
@@ -58,6 +60,14 @@ BUILTIN_MODELS = (
     {"id": "claude-opus-5-5", "label": "Claude Opus 5.5", "provider": CLAUDE, "efforts": CLAUDE_EFFORTS},
     {"id": "claude-sonnet-5-5", "label": "Claude Sonnet 5.5", "provider": CLAUDE, "efforts": CLAUDE_EFFORTS},
     {"id": "claude-haiku-5-5", "label": "Claude Haiku 5.5", "provider": CLAUDE, "efforts": CLAUDE_EFFORTS},
+    {"id": "agy:gemini-4-neon", "label": "Gemini Neon", "provider": AGY, "efforts": AGY_EFFORTS, "agyBase": "gemini-4-neon"},
+    {"id": "agy:gemini-4-carbon", "label": "Gemini Carbon", "provider": AGY, "efforts": AGY_THREE_EFFORTS, "agyBase": "gemini-4-carbon"},
+    {"id": "agy:gemini-helium", "label": "Gemini Helium", "provider": AGY, "efforts": AGY_EFFORTS, "agyBase": "gemini-helium"},
+    {"id": "agy:gemini-4-hydrogen", "label": "Gemini Hydrogen", "provider": AGY, "efforts": AGY_EFFORTS, "agyBase": "gemini-4-hydrogen"},
+    {"id": "agy:gemini-pro-orchestrator-neon", "label": "Orchestrator (Neon)", "provider": AGY, "efforts": ("high",), "agyWire": "gemini-pro-orchestrator-neon"},
+    {"id": "agy:gemini-pro-orchestrator", "label": "Orchestrator (Carbon)", "provider": AGY, "efforts": ("high",), "agyWire": "gemini-pro-orchestrator"},
+    {"id": "agy:claude-opus-5-5", "label": "Claude Opus 5.5 (Antigravity)", "provider": AGY, "efforts": AGY_THREE_EFFORTS, "agyBase": "claude-opus-5-5"},
+    {"id": "agy:claude-sonnet-5-5", "label": "Claude Sonnet 5.5 (Antigravity)", "provider": AGY, "efforts": AGY_THREE_EFFORTS, "agyBase": "claude-sonnet-5-5"},
 )
 # Codex calls the 5.6 generation "Older": accepted for saved runs and scripts,
 # but no longer offered.
@@ -121,7 +131,7 @@ PRESETS_LOCK = "new-problem-presets.lock"
 # no model can choose the program the next job runs.
 PROGRAM_FOLDERS = "program-folders.json"
 PROGRAM_FOLDERS_VERSION = 1
-PROGRAM_NAMES = ("codex", "claude")
+PROGRAM_NAMES = ("codex", "claude", "agy")
 _STORE_LOCK = threading.RLock()
 
 _BUILTIN = {row["id"]: row for row in (*BUILTIN_MODELS, *_LEGACY_MODELS)}
@@ -1252,6 +1262,7 @@ def source_catalog():
         connections = []  # As in catalog(): the built-in sources only.
     return [{"id": CODEX, "label": PROVIDER_LABELS[CODEX], "provider": CODEX},
             {"id": CLAUDE, "label": PROVIDER_LABELS[CLAUDE], "provider": CLAUDE},
+            {"id": AGY, "label": PROVIDER_LABELS[AGY], "provider": AGY},
             *[{"id": entry["id"], "label": entry["label"], "provider": API,
                "format": entry["format"], "host": entry["host"], "hasKey": entry["hasKey"], "keyHint": entry["keyHint"]}
               for entry in connections]]
@@ -1323,7 +1334,24 @@ def wire_model(model_id):
     """The model name the CLI sends to its endpoint."""
 
     builtin, model = _required(model_id)
-    return builtin["id"] if builtin else model["model"]
+    if builtin:
+        if builtin["provider"] == AGY:
+            return builtin.get("agyWire") or builtin.get("agyBase") or builtin["id"].removeprefix("agy:")
+        return builtin["id"]
+    return model["model"]
+
+
+def agy_wire_model(model_id, effort=None):
+    """The exact model ID passed to `agy --model` for a model and clamped effort."""
+
+    builtin, _ = _required(model_id)
+    if not builtin or builtin["provider"] != AGY:
+        return wire_model(model_id)
+    if builtin.get("agyWire"):
+        return builtin["agyWire"]
+    base = builtin.get("agyBase") or builtin["id"].removeprefix("agy:")
+    chosen = effective_effort(model_id, effort or "high")
+    return f"{base}-{chosen}"
 
 
 def model_label(model_id):

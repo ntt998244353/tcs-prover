@@ -1232,9 +1232,14 @@
             <details class="run-context">
               <summary>Run settings</summary>
               <dl id="runMetadata" class="run-metadata"></dl>
-              <!-- The texts this job runs with, saved when it started (read-only; app.js openJobPrompts). -->
-              <button id="jobPromptsButton" class="secondary compact job-prompts-button" type="button"
-                aria-haspopup="dialog" hidden>View this job's prompts</button>
+              <div class="job-settings-actions">
+                <!-- Edit this job's settings when it is idle (app.js openJobSettingsDialog). -->
+                <button id="editJobSettingsButton" class="secondary compact job-prompts-button" type="button"
+                  aria-haspopup="dialog" hidden>Edit settings</button>
+                <!-- The texts this job runs with, saved when it started (read-only; app.js openJobPrompts). -->
+                <button id="jobPromptsButton" class="secondary compact job-prompts-button" type="button"
+                  aria-haspopup="dialog" hidden>View this job's prompts</button>
+              </div>
             </details>
           </div>
           <div class="job-footer">
@@ -1312,6 +1317,120 @@
           <div class="prompt-dialog-buttons">
             <button id="resetPromptButton" class="ghost" type="button">Reset to default</button>
             <button id="savePromptsButton" class="primary" type="button">Apply to the next job</button>
+          </div>
+        </div>
+      </form>
+    </dialog>
+
+    <!-- Edit settings for an existing idle job (app.js openJobSettingsDialog -> POST /update-job-settings). -->
+    <dialog id="jobSettingsDialog" class="prompt-dialog job-settings-dialog" aria-labelledby="jobSettingsTitle">
+      <form id="jobSettingsForm" method="dialog">
+        <div class="prompt-dialog-head">
+          <div>
+            <p class="eyebrow">Run settings</p>
+            <h2 id="jobSettingsTitle">Edit job settings</h2>
+            <p class="prompt-dialog-lede">Change models, reasoning efforts, stages, or workflow settings for this job.
+              Changes apply the next time the job starts or resumes.</p>
+          </div>
+          <button id="closeJobSettingsButton" class="ghost compact" type="button">Close</button>
+        </div>
+        <div class="job-settings-body">
+          <fieldset class="job-settings-fieldset">
+            <legend>Workflow stages</legend>
+            <div class="job-settings-stages">
+              <label><input id="jsStageReview" type="checkbox"> Statement review</label>
+              <label><input id="jsStageAuthor" type="checkbox"> Proof author</label>
+              <label><input id="jsStageCritic" type="checkbox"> Independent critic</label>
+              <label><input id="jsStageWriting" type="checkbox"> LaTeX writer</label>
+            </div>
+          </fieldset>
+          <fieldset class="job-settings-fieldset">
+            <legend>Role models and reasoning effort</legend>
+            <div class="job-settings-grid">
+              <div class="field">
+                <label for="jsReviewModel">Statement reviewer</label>
+                <div class="job-settings-role-row">
+                  <select id="jsReviewModel"></select>
+                  <select id="jsReviewEffort" aria-label="Statement reviewer effort"></select>
+                </div>
+              </div>
+              <div class="field">
+                <label for="jsAuthorModel">Proof author</label>
+                <div class="job-settings-role-row">
+                  <select id="jsAuthorModel"></select>
+                  <select id="jsAuthorEffort" aria-label="Proof author effort"></select>
+                </div>
+              </div>
+              <div class="field">
+                <label for="jsCriticModel">Independent critic</label>
+                <div class="job-settings-role-row">
+                  <select id="jsCriticModel"></select>
+                  <select id="jsCriticEffort" aria-label="Independent critic effort"></select>
+                </div>
+              </div>
+              <div class="field">
+                <label for="jsWriterModel">LaTeX writer</label>
+                <div class="job-settings-role-row">
+                  <select id="jsWriterModel"></select>
+                  <select id="jsWriterEffort" aria-label="LaTeX writer effort"></select>
+                </div>
+              </div>
+            </div>
+          </fieldset>
+          <fieldset class="job-settings-fieldset">
+            <legend>Workflow and generation</legend>
+            <div class="job-settings-grid">
+              <div class="field">
+                <label for="jsCriticRounds">Critic rounds</label>
+                <input id="jsCriticRounds" type="number" min="0" step="1">
+              </div>
+              <div class="field">
+                <label for="jsCriticCount">Independent critics</label>
+                <input id="jsCriticCount" type="number" min="1" step="1">
+              </div>
+              <div class="field">
+                <label for="jsAuthorSubagents">Author subagents</label>
+                <input id="jsAuthorSubagents" type="number" min="0" step="1">
+              </div>
+              <div class="field">
+                <label for="jsThinkingHours">Author time limit (hours, 0 = unlimited)</label>
+                <input id="jsThinkingHours" type="number" min="0" step="0.5">
+              </div>
+              <div class="field">
+                <label for="jsSpeedMode">Generation speed</label>
+                <select id="jsSpeedMode">
+                  <option value="standard">Standard</option>
+                  <option value="fast">Fast</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="jsReasoningSummary">Activity summaries</label>
+                <select id="jsReasoningSummary">
+                  <option value="none">Status only</option>
+                  <option value="concise">Concise summaries</option>
+                  <option value="detailed">Detailed summaries</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="jsWorkflowMode">Author workflow</label>
+                <select id="jsWorkflowMode">
+                  <option value="examiner">Author with examiner</option>
+                  <option value="rotation">Rotating examiners (Codex only)</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="jsExaminerPeriod">Examiner period (compactions, 0 = off)</label>
+                <input id="jsExaminerPeriod" type="number" min="0" step="1">
+              </div>
+            </div>
+          </fieldset>
+          <p id="jobSettingsError" class="notice" role="alert" hidden></p>
+        </div>
+        <div class="prompt-dialog-actions">
+          <p id="jobSettingsHint" class="prompt-edit-count" role="status"></p>
+          <div class="prompt-dialog-buttons">
+            <button id="cancelJobSettingsButton" class="ghost" type="button">Cancel</button>
+            <button id="saveJobSettingsButton" class="primary" type="submit">Save settings</button>
           </div>
         </div>
       </form>

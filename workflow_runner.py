@@ -27,7 +27,7 @@ import threading
 import time
 import uuid
 from retrieval import runtime as retrieval_runtime
-from runner import claude_cli, confinement, proof_handoff, providers, records
+from runner import agy_cli, claude_cli, confinement, proof_handoff, providers, records
 from runner import prompt_catalog
 from runner import team as team_module
 from collections import deque
@@ -151,6 +151,7 @@ DEFAULT_REASONING_SUMMARY = "concise"
 OPENAI_PROVIDER = "openai"
 
 CLAUDE_PROVIDER = "claude"
+AGY_PROVIDER = "agy"
 
 API_PROVIDER = "tcs_api"
 
@@ -972,7 +973,11 @@ def prompt_set(path):
 
 # The program each CLI is, as the source menus name it: in a title ("Claude Code missing or
 # incompatible") and in a sentence (missing_cli_text(): "Install the Codex CLI").
-CLI_NAMES = {"Codex": providers.PROVIDER_LABELS[providers.CODEX], "Claude": providers.PROVIDER_LABELS[providers.CLAUDE]}
+CLI_NAMES = {
+    "Codex": providers.PROVIDER_LABELS[providers.CODEX],
+    "Claude": providers.PROVIDER_LABELS[providers.CLAUDE],
+    "Agy": providers.PROVIDER_LABELS[providers.AGY],
+}
 CLI_PROGRAMS = {cli: f"the {name}" if name.endswith(" CLI") else name for cli, name in CLI_NAMES.items()}
 
 
@@ -993,7 +998,7 @@ def missing_cli_text(cli, model=None, stage=None):
                else "the job retries every minute and continues by itself.")
     role = _STAGE_ROLES.get(stage or "")
     whose = f"The {role}'s model" if role else "This call's model"
-    login = "ChatGPT" if cli == "Codex" else "Claude"
+    login = "ChatGPT" if cli == "Codex" else "Antigravity" if cli == "Agy" else "Claude"
     try:
         api = model is not None and providers.provider_kind(model) == providers.API
         label = providers.model_label(model) if model is not None else ""
@@ -1006,7 +1011,9 @@ def missing_cli_text(cli, model=None, stage=None):
         kind = "OpenAI" if cli == "Codex" else "Anthropic"
         return (f"{lead} {whose} {wire} (API connection “{label}”) is {kind}-format, and TCS Prover runs "
                 f"{kind}-format models through {program} (no {login} login needed). Install {program}; {retried}")
-    how = "run codex login" if cli == "Codex" else "log in (run claude, then /login)"
+    how = ("run codex login" if cli == "Codex"
+           else "run agy login" if cli == "Agy"
+           else "log in (run claude, then /login)")
     return f"{lead} {whose} {label} runs through {program} with your {login} login. Install it and {how}; {retried}"
 
 
@@ -1069,8 +1076,10 @@ def _codex_candidates():
                   "/Applications/Codex.app/Contents/Resources/codex"]
     found = []
     for path in paths:
-        if path and os.path.isfile(path) and os.access(path, os.X_OK) and path not in found:
-            found.append(path)
+        if path and os.path.isfile(path) and os.access(path, os.X_OK):
+            resolved = os.path.realpath(path)
+            if resolved not in found:
+                found.append(resolved)
     return found
 
 
@@ -1964,6 +1973,8 @@ def model_provider(model):
     kind = providers.provider_kind(chosen_model(model))
     if kind == providers.API:
         return API_PROVIDER
+    if kind == providers.AGY:
+        return AGY_PROVIDER
     return CLAUDE_PROVIDER if kind == providers.CLAUDE else OPENAI_PROVIDER
 
 def wire_model(model):
@@ -3772,8 +3783,10 @@ def run_structured_attempt(
 
     policy = retrieval_policy(features=features)
     limits = structured_limits(features, subagents)
-    claude = providers.harness(chosen_model(model)) == providers.CLAUDE
-    if claude and policy:
+    model_harness = providers.harness(chosen_model(model))
+    claude = model_harness == providers.CLAUDE
+    agy = model_harness == providers.AGY
+    if (claude or agy) and policy:
         raise ConfigurationError(HISTORICAL_CODEX_ONLY)
     if conversation is not None and policy:
         # Historical sessions stay ephemeral; every retry re-runs the saved input.
@@ -3795,6 +3808,17 @@ def run_structured_attempt(
             **({"subagents": subagents} if subagents and "multi_agent" in features else {}),
         )
 
+    def agy_request(workspace):
+        return agy_cli.run_structured(
+            prompt, schema_value, stage, model, effort, summary, timeout=timeout,
+            activity_label=activity_label, workspace=workspace,
+            features=(*features, "file_edit") if edit_file is not None else features,
+            environment=environment(model), runtime=sys.modules[__name__],
+            **({"conversation": conversation} if conversation is not None else {}),
+            **({"deadline": deadline} if deadline is not None else {}),
+            **({"subagents": subagents} if subagents and "multi_agent" in features else {}),
+        )
+
     if input_files is not None or edit_file is not None:
         # The tuple holds captured text, never paths to mutable author files.
         if input_files is not None and (
@@ -3805,10 +3829,12 @@ def run_structured_attempt(
         snapshot_features = tuple(dict.fromkeys((*features, "shell_tool")))
 
         def review(snapshot_policy, workspace):
-            environment_value = None if claude else retrieval_environment(snapshot_policy, "critic", model,
-                                                                          agent_limits=limits)
+            environment_value = None if (claude or agy) else retrieval_environment(snapshot_policy, "critic", model,
+                                                                                   agent_limits=limits)
             if claude:
                 return claude_request(workspace)
+            if agy:
+                return agy_request(workspace)
             return _run_structured_process(
                 prompt, schema_value, stage, model, effort, speed, summary,
                 timeout=timeout, activity_label=activity_label, features=snapshot_features,
@@ -3858,6 +3884,8 @@ def run_structured_attempt(
         return review(None, workspace)
     if claude:
         return claude_request(structured_workspace())
+    if agy:
+        return agy_request(structured_workspace())
     child_environment = retrieval_environment(policy, "structured", model, agent_limits=limits)
     workspace = retrieval_runtime.role_workspace(policy, "structured") if policy else structured_workspace()
     return _run_structured_process(
@@ -4246,8 +4274,14 @@ def member_attempt(member, prompt, conversation, started, *, directory, settings
     require_model_credentials(model)
     effort = effective_effort(model, member.effort)
     summary = reasoning_summary(model, settings.get("summary", DEFAULT_REASONING_SUMMARY))
-    if providers.harness(model) == providers.CLAUDE:
+    member_harness = providers.harness(model)
+    if member_harness == providers.CLAUDE:
         return claude_cli.run_structured(
+            prompt, None, "solve", model, effort, summary, timeout=None, activity_label=None, features=(),
+            workspace=Path(directory), environment=environment(model), runtime=sys.modules[__name__],
+            conversation=conversation, role="author", record=record, started=started, retried=retried)
+    if member_harness == providers.AGY:
+        return agy_cli.run_structured(
             prompt, None, "solve", model, effort, summary, timeout=None, activity_label=None, features=(),
             workspace=Path(directory), environment=environment(model), runtime=sys.modules[__name__],
             conversation=conversation, role="author", record=record, started=started, retried=retried)
@@ -4857,7 +4891,7 @@ def start_team(members, *, prompts, directory, settings, stage, node_name, exami
         def record(event, root=False):
             emit("codex_event", stage, node=node_name, event=event, root=False, subagentId=identity,
                  subagentMember=member.number, subagentModel=member.label,
-                 **({"provider": "claude"} if conversation.harness == "claude" else {}))
+                 **({"provider": conversation.harness} if conversation.harness in ("claude", "agy") else {}))
 
         def retried(text):
             # The member waits inside its CLI for a failed API request to be retried: say so, as for its own retries
@@ -9427,7 +9461,9 @@ def _execute(workflow, state, options, prompts):
                     settings = _settings(node, options)
                     # Claude models (and Anthropic-format API models) run the
                     # same goal protocol through Claude Code.
-                    claude = providers.harness(settings["model"]) == providers.CLAUDE
+                    author_harness = providers.harness(settings["model"])
+                    claude = author_harness == providers.CLAUDE
+                    agy = author_harness == providers.AGY
                     # Where the author's proof file cannot be read safely, each instruction that asks for
                     # PROOF_FILE is followed by the request for the proof in the reply (INLINE_PROOF_NOTE).
                     inline = "\n\n" + INLINE_PROOF_NOTE if not proof_handoff.file_handoff_supported() else ""
@@ -9480,7 +9516,7 @@ def _execute(workflow, state, options, prompts):
                     # live run with a controller folder (for the fresh author's hidden folder); otherwise the run says
                     # so and has the single examiner.
                     rotation = options.get("workflow_mode") == "rotation"
-                    if rotation and (claude or retrieval_policy(directory, features) or not options.get("run_tmp_dir")
+                    if rotation and (claude or agy or retrieval_policy(directory, features) or not options.get("run_tmp_dir")
                                      or not all(str(texts.get(f"rotation_{step}") or "").strip()
                                                 for step in ("promise", "decide", "memory"))):
                         emit("status", stage_name, node=current, label="Single examiner",
@@ -9516,14 +9552,15 @@ def _execute(workflow, state, options, prompts):
                     # run goes on without it).
                     note_no_web_search(stage_name, current, settings["model"], directory=directory)
                     service = None
-                    if (not claude and options.get("goal_loop", "codex") == "tcs"
+                    if (not claude and not agy and options.get("goal_loop", "codex") == "tcs"
                             and not retrieval_policy(directory, features)):
                         if not services:
                             services.append(team_module.Service())
                             register_secret(services[0].token)  # Never shown in a record.
                         service = services[0]
+                    session_fn = claude_cli.goal_session if claude else agy_cli.goal_session if agy else goal_session
                     launch = functools.partial(
-                        claude_cli.goal_session if claude else goal_session, sys.modules[__name__], prompt,
+                        session_fn, sys.modules[__name__], prompt,
                         prompts=session_prompts, settings=settings, features=features,
                         stages=node.get("stages"), node_name=current, texts=texts,
                         **({"examiner": lone_examiner} if lone_examiner is not None else {}),
@@ -9861,12 +9898,18 @@ def run_author_conversation(workflow_path, options, request):
             raise WorkflowDefinitionError(str(exc)) from exc
         instruction = f"{request['notice']}\n\n{body}" if request["notice"] else body
         try:
-            claude = providers.harness(settings["model"]) == providers.CLAUDE
+            author_harness = providers.harness(settings["model"])
+            claude = author_harness == providers.CLAUDE
+            agy = author_harness == providers.AGY
         except providers.StoreUnavailable as exc:
             raise Error(str(exc)) from exc  # Read again at the next attempt.
+        session_fn = (claude_cli.author_conversation if claude
+                      else agy_cli.author_conversation if agy
+                      else author_conversation)
+        cli_name = "Claude" if claude else "Agy" if agy else "Codex"
         return {"instruction": instruction, "settings": settings, "features": list(node.get("features", [])),
-                "session": claude_cli.author_conversation if claude else author_conversation,
-                "cli": "Claude" if claude else "Codex"}
+                "session": session_fn,
+                "cli": cli_name}
 
     # The prepared turn; the instruction of the next attempt (the turn's own, or the retry note),
     # the failed turn it removes first, and the refusal to reopen the conversation in a row.
@@ -10132,7 +10175,10 @@ def check_clis(models, directory=None):
         stage, model = entry if isinstance(entry, tuple) else ("", entry)
         try:
             model = chosen_model(model)
-            name = "Claude" if providers.harness(model) == providers.CLAUDE else "Codex"
+            model_harness = providers.harness(model)
+            name = ("Claude" if model_harness == providers.CLAUDE
+                    else "Agy" if model_harness == providers.AGY
+                    else "Codex")
             api = model_provider(model) == API_PROVIDER
         except (Error, ValueError, providers.ProviderError):
             continue
@@ -10144,6 +10190,8 @@ def check_clis(models, directory=None):
         try:
             if name == "Claude":
                 path = located_cli(lambda: claude_cli.executable(sys.modules[__name__]), name, model, stage)
+            elif name == "Agy":
+                path = located_cli(lambda: agy_cli.executable(sys.modules[__name__]), name, model, stage)
             elif api:
                 # The Codex an API model's calls run (api_codex_executable), without their CODEX_HOME check.
                 path = located_cli(lambda: next(iter(_codex_candidates()), None) or codex(), name, model, stage)

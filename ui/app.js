@@ -159,6 +159,10 @@ const ui = {
   promptEditorFields: $("promptEditorFields"), promptEditCount: $("promptEditCount"),
   promptEditorHelp: $("promptEditorHelp"), promptError: $("promptEditorError"),
   resetPrompt: $("resetPromptButton"), savePrompts: $("savePromptsButton"), jobPrompts: $("jobPromptsButton"),
+  editJobSettings: $("editJobSettingsButton"), jobSettingsDialog: $("jobSettingsDialog"),
+  jobSettingsForm: $("jobSettingsForm"), closeJobSettings: $("closeJobSettingsButton"),
+  cancelJobSettings: $("cancelJobSettingsButton"), saveJobSettings: $("saveJobSettingsButton"),
+  jobSettingsError: $("jobSettingsError"), jobSettingsHint: $("jobSettingsHint"),
   homeLink: $("homeLink"), home: $("homeButton"), reviewHome: $("reviewHomeButton"),
   jobsPanel: $("jobsPanel"), jobsList: $("jobsList"), jobsCount: $("jobsCount"),
   jobsHeading: $("jobsHeading"), jobsEmpty: $("jobsEmpty"),
@@ -1348,8 +1352,8 @@ function modelProvider(model) {
   const row = (state.workflow?.settings?.model_catalog || []).find((item) => item.id === model);
   if (row) return row.provider;
   model = String(model || "");
-  return model.startsWith("api:") ? "api" : /^gpt-/.test(model) ? "codex"
-    : /^claude-/.test(model) ? "claude" : "";
+  return model.startsWith("api:") ? "api" : model.startsWith("agy:") ? "agy"
+    : /^gpt-/.test(model) ? "codex" : /^claude-/.test(model) ? "claude" : "";
 }
 
 // Web cutoff timestamps run only on native Codex CLI models: not on Claude Code models and not
@@ -2914,9 +2918,9 @@ function roleModelSource(role, model) {
   const catalog = state.workflow?.settings?.model_catalog, listed = Array.isArray(catalog);
   const row = listed ? catalog.find((item) => item.id === model) : undefined;
   // As modelProvider(): the catalog decides, else the built-in ids' fixed pattern.
-  const kind = row?.provider || (model.startsWith("api:") ? "api" : /^gpt-/.test(model) ? "codex"
-    : /^claude-/.test(model) ? "claude" : "unknown");
-  if (kind === "codex" || kind === "claude") {
+  const kind = row?.provider || (model.startsWith("api:") ? "api" : model.startsWith("agy:") ? "agy"
+    : /^gpt-/.test(model) ? "codex" : /^claude-/.test(model) ? "claude" : "unknown");
+  if (kind === "codex" || kind === "claude" || kind === "agy") {
     return { model, kind, label: row?.label, source: row?.providerLabel, older: kind === "codex" && listed && !row };
   }
   if (kind !== "api") return { model, kind };
@@ -2958,7 +2962,7 @@ function roleModelText(role, model, effort) {
   const formatName = (format) => format === "anthropic" ? "Anthropic format" : "OpenAI format";
   // The source menus' names (the server's providers.PROVIDER_LABELS), for an older controller. An earlier
   // controller still calls Claude Code "Claude CLI": the panel names it as the menus do now.
-  const cliName = { codex: "Codex CLI", claude: "Claude Code" };
+  const cliName = { codex: "Codex CLI", claude: "Claude Code", agy: "Antigravity CLI" };
   const named = (name) => name === "Claude CLI" || name === "the Claude CLI" ? cliName.claude : name;
   const edited = (was) => {
     if (was.host === source.host && was.format === source.format && was.wireModel === source.wireModel) {
@@ -2969,9 +2973,9 @@ function roleModelText(role, model, effort) {
     return `this job started with ${was.host ? `${was.host} (${how})` : how}`;
   };
   let where;
-  if (source.kind === "codex" || source.kind === "claude") {
-    const codex = source.kind === "codex";
-    where = `${named(source.source) || cliName[source.kind]} · this computer's ${codex ? "Codex" : "Claude"} login`
+  if (source.kind === "codex" || source.kind === "claude" || source.kind === "agy") {
+    const loginName = source.kind === "codex" ? "Codex" : source.kind === "agy" ? "Antigravity" : "Claude";
+    where = `${named(source.source) || cliName[source.kind]} · this computer's ${loginName} login`
       + (source.older ? " · older model" : "");
   } else if (source.kind === "api") {
     const unreadable = source.reason || "connection list cannot be read now";
@@ -3224,6 +3228,9 @@ function renderRunOverview() {
   // The texts the job runs with: every one (promptSet), or the role prompts a job from before saved.
   show(ui.jobPrompts, Boolean(state.promptSet && typeof state.promptSet === "object")
     || ["review", "author", "critic", "final"].some((name) => typeof state[`${name}Prompt`] === "string"));
+  const canEditJobSettings = Boolean(state.runId && !state.readOnly && !state.runningElsewhere
+    && !state.coordinatorJob && !["reviewing", "running", "stopping", "pausing"].includes(state.phase));
+  show(ui.editJobSettings, canEditJobSettings);
   const signature = JSON.stringify(metadata);
   if (ui.runMetadata.dataset.signature !== signature) {
     ui.runMetadata.dataset.signature = signature;
@@ -6293,7 +6300,8 @@ function roleModelCatalog() {
 function modelSourceChoices(catalog) {
   const saved = state.workflow?.settings?.model_sources;
   if (Array.isArray(saved)) return [...saved];
-  const sources = [{ id: "codex", label: "Codex CLI" }, { id: "claude", label: "Claude Code" }];
+  const sources = [{ id: "codex", label: "Codex CLI" }, { id: "claude", label: "Claude Code" },
+    { id: "agy", label: "Antigravity CLI" }];
   for (const row of catalog.filter((item) => item.provider === "api")) {
     const id = modelSourceId(row);
     if (!sources.some((source) => source.id === id)) {
@@ -7160,6 +7168,120 @@ for (const control of [ui.workflowReview, ui.workflowAuthor, ui.workflowCritic, 
   control.onchange = () => setWorkflowStages();
 }
 ui.editPrompts.onclick = () => openPromptEditor();
+function openJobSettingsDialog() {
+  if (!ui.jobSettingsDialog || !state.runId) return;
+  const catalog = roleModelCatalog();
+  const grouped = [
+    ["codex", "Codex CLI"],
+    ["claude", "Claude Code"],
+    ["agy", "Antigravity CLI"],
+    ["api", "API"],
+  ];
+  const populateModelSelect = (select, current) => {
+    select.replaceChildren();
+    for (const [provider, label] of grouped) {
+      const items = catalog.filter((item) => item.provider === provider);
+      if (!items.length) continue;
+      const group = document.createElement("optgroup");
+      group.label = label;
+      for (const item of items) {
+        const opt = new Option(item.label + (item.sourceLabel && provider === "api" ? ` (${item.sourceLabel})` : ""), item.id);
+        group.append(opt);
+      }
+      select.append(group);
+    }
+    if (current && ![...select.options].some((o) => o.value === current)) {
+      select.append(new Option(current, current));
+    }
+    if (current) select.value = current;
+  };
+  const populateEffortSelect = (effortSelect, modelId, currentEffort) => {
+    const row = catalog.find((item) => item.id === modelId);
+    const efforts = Array.isArray(row?.efforts) && row.efforts.length ? row.efforts : ["low", "medium", "high", "xhigh", "max"];
+    const names = { low: "Low", medium: "Medium", high: "High", xhigh: "Extra high", max: "Max" };
+    effortSelect.replaceChildren(...efforts.map((level) => new Option(names[level] || level, level)));
+    const wanted = currentEffort === "ultra" ? "max" : currentEffort;
+    effortSelect.value = efforts.includes(wanted) ? wanted : efforts[efforts.length - 1];
+  };
+  const stages = state.workflowStages || { review: true, author: true, critic: true, writing: true };
+  $("jsStageReview").checked = Boolean(stages.review);
+  $("jsStageAuthor").checked = Boolean(stages.author);
+  $("jsStageCritic").checked = Boolean(stages.critic);
+  $("jsStageWriting").checked = Boolean(stages.writing);
+  const roleMap = [
+    ["Review", "review", state.reviewModel, state.reviewEffort || state.reasoningEffort],
+    ["Author", "author", state.authorModel, state.authorEffort || state.reasoningEffort],
+    ["Critic", "critic", state.criticModel, state.criticEffort || state.reasoningEffort],
+    ["Writer", "writer", state.writerModel, state.writerEffort || state.reasoningEffort],
+  ];
+  for (const [suffix, , modelVal, effortVal] of roleMap) {
+    const mSel = $(`js${suffix}Model`), eSel = $(`js${suffix}Effort`);
+    populateModelSelect(mSel, modelVal);
+    populateEffortSelect(eSel, mSel.value, effortVal);
+    mSel.onchange = () => populateEffortSelect(eSel, mSel.value, eSel.value);
+  }
+  $("jsCriticRounds").value = Number.isInteger(state.criticRounds) ? state.criticRounds : 2;
+  $("jsCriticCount").value = Number.isInteger(state.criticCount) ? state.criticCount : 3;
+  $("jsAuthorSubagents").value = Number.isInteger(state.authorSubagents) ? state.authorSubagents : 0;
+  $("jsThinkingHours").value = Number.isFinite(Number(state.thinkingHours)) ? Number(state.thinkingHours) : 0;
+  $("jsSpeedMode").value = state.speedMode || "standard";
+  $("jsReasoningSummary").value = state.reasoningSummary || "concise";
+  $("jsWorkflowMode").value = state.workflowMode === "rotation" ? "rotation" : "examiner";
+  $("jsExaminerPeriod").value = Number.isInteger(state.examinerPeriod) ? state.examinerPeriod : 4;
+  show(ui.jobSettingsError, false);
+  ui.jobSettingsError.textContent = "";
+  ui.jobSettingsHint.textContent = state.goalThreadId
+    ? "Changing the author's CLI starts a new conversation on resume."
+    : "";
+  if (!ui.jobSettingsDialog.open) ui.jobSettingsDialog.showModal();
+}
+
+if (ui.editJobSettings) ui.editJobSettings.onclick = openJobSettingsDialog;
+if (ui.closeJobSettings) ui.closeJobSettings.onclick = () => ui.jobSettingsDialog.close();
+if (ui.cancelJobSettings) ui.cancelJobSettings.onclick = () => ui.jobSettingsDialog.close();
+if (ui.jobSettingsForm) {
+  ui.jobSettingsForm.onsubmit = async (event) => {
+    event.preventDefault();
+    show(ui.jobSettingsError, false);
+    const body = {
+      workflowStages: {
+        review: $("jsStageReview").checked,
+        author: $("jsStageAuthor").checked,
+        critic: $("jsStageCritic").checked,
+        writing: $("jsStageWriting").checked,
+      },
+      reviewModel: $("jsReviewModel").value,
+      reviewEffort: $("jsReviewEffort").value,
+      authorModel: $("jsAuthorModel").value,
+      authorEffort: $("jsAuthorEffort").value,
+      criticModel: $("jsCriticModel").value,
+      criticEffort: $("jsCriticEffort").value,
+      writerModel: $("jsWriterModel").value,
+      writerEffort: $("jsWriterEffort").value,
+      criticRounds: Number($("jsCriticRounds").value),
+      criticCount: Number($("jsCriticCount").value),
+      authorSubagents: Number($("jsAuthorSubagents").value),
+      thinkingHours: Number($("jsThinkingHours").value),
+      speedMode: $("jsSpeedMode").value,
+      reasoningSummary: $("jsReasoningSummary").value,
+      workflowMode: $("jsWorkflowMode").value,
+      examinerPeriod: Number($("jsExaminerPeriod").value),
+    };
+    const btn = ui.saveJobSettings;
+    if (btn) btn.disabled = true;
+    try {
+      const next = await request(jobPath("/update-job-settings"), body);
+      render(next);
+      ui.jobSettingsDialog.close();
+    } catch (error) {
+      ui.jobSettingsError.textContent = error.message;
+      show(ui.jobSettingsError, true);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  };
+}
+
 ui.jobPrompts.onclick = openJobPrompts;
 ui.promptList.onclick = promptListClick;
 ui.promptList.onkeydown = promptListKey;
@@ -8921,7 +9043,7 @@ renderApiForm();
     if (route() !== "models") return;
     const catalog = roleModelCatalog();
     const size = (provider) => catalog.filter((model) => model.provider === provider).length;
-    const parts = [`${size("codex")} Codex CLI`, `${size("claude")} Claude Code`,
+    const parts = [`${size("codex")} Codex CLI`, `${size("claude")} Claude Code`, `${size("agy")} Antigravity CLI`,
       apiModelsLoaded ? `${apiModels.length} API ${apiModels.length === 1 ? "key" : "keys"}` : "API keys"];
     const text = parts.join(" · ");
     setText(shell.modelsMeta, text);
@@ -9354,7 +9476,7 @@ function setupModelRow(catalog, role, model, on, label = "") {
   const provider = modelProvider(model), row = catalog.find((item) => item.id === model);
   const program = provider === "api" ? { openai: "codex", anthropic: "claude" }[row?.format] || "" : provider;
   return { role, on, model, modelLabel: row?.label || String(label || model).replace(/ — default$/, ""), program,
-    signIn: provider === "codex" || provider === "claude", connection: provider === "api" ? row?.sourceLabel || "" : "" };
+    signIn: provider === "codex" || provider === "claude" || provider === "agy", connection: provider === "api" ? row?.sourceLabel || "" : "" };
 }
 
 // A role's name in Setup's sentences ("Proof author").

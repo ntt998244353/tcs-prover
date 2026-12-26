@@ -3306,6 +3306,19 @@ kbd {
 .prompt-edit-count { margin: 0; color: var(--ink-2); font-size: var(--text-sm); }
 .prompt-dialog-buttons { display: flex; gap: var(--space-3); margin-left: auto; }
 .job-prompts-button { margin-top: var(--space-3); }
+.job-settings-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: var(--space-3); }
+.job-settings-actions .job-prompts-button { margin-top: 0; }
+.job-settings-dialog { width: min(760px, calc(100vw - 32px)); }
+.job-settings-body { display: grid; gap: 16px; padding: 16px 0 8px; }
+.job-settings-fieldset { margin: 0; padding: 12px 14px; border: 1px solid var(--line); border-radius: 10px; }
+.job-settings-fieldset legend { padding: 0 6px; font-weight: 600; font-size: var(--text-sm); color: var(--ink-soft); }
+.job-settings-stages { display: flex; flex-wrap: wrap; gap: 14px 20px; }
+.job-settings-stages label { display: inline-flex; align-items: center; gap: 6px; font-size: var(--text-sm); }
+.job-settings-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 16px; }
+.job-settings-role-row { display: grid; grid-template-columns: minmax(0, 1fr) 110px; gap: 8px; }
+@media (max-width: 680px) {
+  .job-settings-grid { grid-template-columns: 1fr; }
+}
 /* Narrow screens: the list and the text take turns (the dialog's data-view), each the dialog's full width. */
 @media (max-width: 720px) {
   /* The form grows with the text and the dialog scrolls, so the buttons follow the editor. */
@@ -3473,6 +3486,7 @@ kbd {
 .provider-chip { max-width: 100%; border-radius: 12px; white-space: normal; overflow-wrap: anywhere; }
 .provider-chip::before { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--tone); content: ""; }
 .provider-chip[data-provider="claude"]::before { background: transparent; box-shadow: inset 0 0 0 1.5px var(--tone); }
+.provider-chip[data-provider="agy"]::before { border-radius: 1px; background: var(--tone); }
 .provider-chip[data-provider="api"]::before { width: 5px; height: 5px; border-radius: 1px; transform: rotate(45deg); }
 .provider-chip[data-state="warning"] { color: var(--ink); border-color: rgb(var(--waiting-rgb) / var(--line-alpha)); }
 .provider-chip[data-state="warning"]::before {

@@ -3138,7 +3138,7 @@ def _program_name(harness):
 
 # One name per program: a role's source and the program an API model runs through both take
 # it from providers.PROVIDER_LABELS, so renaming a program there renames it everywhere here.
-SOURCE_PROGRAMS = {harness: _program_name(harness) for harness in (providers.CODEX, providers.CLAUDE)}
+SOURCE_PROGRAMS = {harness: _program_name(harness) for harness in (providers.CODEX, providers.CLAUDE, providers.AGY)}
 SOURCE_UNREADABLE = "connection list cannot be read now"
 DEFAULT_PORTS = {"http": 80, "https": 443}
 
@@ -6206,7 +6206,11 @@ class App:
         model = state.get(f"{role}Model") or ""
         try:
             api = providers.provider_kind(model) == providers.API
-            name = providers.model_label(model) if api else "Claude" if providers.harness(model) == providers.CLAUDE else "Codex"
+            model_harness = providers.harness(model)
+            name = (providers.model_label(model) if api
+                    else "Claude" if model_harness == providers.CLAUDE
+                    else "Antigravity" if model_harness == providers.AGY
+                    else "Codex")
         except (providers.ProviderError, TypeError):
             api, name = False, "The CLI"
         if retry and retry.get("memberModel"):
@@ -6299,7 +6303,10 @@ class App:
         try:
             if providers.provider_kind(model) == providers.API:
                 return providers.model_label(model)
-            return "Claude" if providers.harness(model) == providers.CLAUDE else "Codex"
+            model_harness = providers.harness(model)
+            return ("Claude" if model_harness == providers.CLAUDE
+                    else "Antigravity" if model_harness == providers.AGY
+                    else "Codex")
         except (providers.ProviderError, TypeError):
             return "The model's provider"
 
@@ -6342,7 +6349,7 @@ class App:
                 return False
             model = models.get(TRACE_STAGE_ROLES.get(wait.get("stage"), "author"))
             try:
-                if providers.provider_kind(model) not in {providers.CODEX, providers.CLAUDE} \
+                if providers.provider_kind(model) not in {providers.CODEX, providers.CLAUDE, providers.AGY} \
                         or providers.harness(model) != program:
                     return False
             except (providers.ProviderError, TypeError, ValueError):
@@ -8362,6 +8369,116 @@ class App:
                 "label": "Total time limit set", "text": text, "authorLimitHours": hours,
             })
             return hours
+
+    def update_job_settings(self, body):
+        """Update model, effort, count, speed, summary and workflow settings on an existing job.
+
+        Allowed while the job is idle (prepared, reviewed, paused, input/stopped, or done).
+        Running jobs must be paused or stopped first (except for the author time limit,
+        which has its own live endpoint).
+        """
+
+        if not isinstance(body, dict):
+            raise ValueError("Settings payload must be a JSON object.")
+        with self.lock:
+            self._check_owned_here()
+            self._check_coordinator_job_locked()
+            state = self.state
+            if state.get("readOnly"):
+                raise ValueError("This saved job is read-only.")
+            if state.get("runningElsewhere"):
+                raise ValueError(state["runningElsewhere"])
+            phase = state.get("phase")
+            if phase in {"reviewing", "running", "stopping", "pausing"}:
+                raise ValueError("Pause or stop this job before editing its settings.")
+            stages = normalize_workflow_stages(body.get("workflowStages", state.get("workflowStages")))
+            if not any(stages.values()):
+                raise ValueError("Enable at least one workflow stage.")
+            current_effort = state.get("reasoningEffort", DEFAULT_REASONING_EFFORT)
+
+            def pick(key, fallback):
+                return body[key] if key in body and body[key] is not None else fallback
+
+            merged = self._workflow_options(
+                critic_rounds=pick("criticRounds", state.get("criticRounds", DEFAULT_CRITIC_ROUNDS)),
+                critic_count=pick("criticCount", state.get("criticCount", DEFAULT_CRITIC_COUNT)),
+                author_subagents=pick("authorSubagents", state.get("authorSubagents", DEFAULT_AUTHOR_SUBAGENTS)),
+                thinking_hours=pick("thinkingHours", state.get("thinkingHours", DEFAULT_THINKING_HOURS)),
+                author_model=pick("authorModel", state.get("authorModel", DEFAULT_AUTHOR_MODEL)),
+                critic_model=pick("criticModel", state.get("criticModel", DEFAULT_CRITIC_MODEL)),
+                writer_model=pick("writerModel", state.get("writerModel", DEFAULT_WRITER_MODEL)),
+                reasoning_effort=current_effort,
+                author_effort=pick("authorEffort", state.get("authorEffort", current_effort)),
+                critic_effort=pick("criticEffort", state.get("criticEffort", current_effort)),
+                writer_effort=pick("writerEffort", state.get("writerEffort", current_effort)),
+                author_prompt=state.get("authorPrompt"),
+                critic_prompt=state.get("criticPrompt"),
+                final_prompt=state.get("finalPrompt"),
+                review_model=pick("reviewModel", state.get("reviewModel", DEFAULT_REVIEW_MODEL)),
+                review_effort=pick("reviewEffort", state.get("reviewEffort", current_effort)),
+                review_prompt=state.get("reviewPrompt"),
+                speed_mode=pick("speedMode", state.get("speedMode", DEFAULT_SPEED)),
+                reasoning_summary=pick("reasoningSummary", state.get("reasoningSummary", DEFAULT_REASONING_SUMMARY)),
+                retrieval_mode=state.get("retrievalMode", "live"),
+                retrieval_cutoff_utc=state.get("retrievalCutoffUtc", ""),
+                workflow_stages=stages,
+                goal_loop=pick("goalLoop", state.get("goalLoop", DEFAULT_GOAL_LOOP)),
+                examiner_period=pick("examinerPeriod", state.get("examinerPeriod", DEFAULT_EXAMINER_PERIOD)),
+                workflow_mode=pick("workflowMode", state.get("workflowMode", DEFAULT_WORKFLOW_MODE)),
+                legacy_team=bool(state.get("legacyTeam")),
+                prompt_edits=False,
+            )
+
+            tracked = (
+                "reviewModel", "reviewEffort", "authorModel", "authorEffort",
+                "criticModel", "criticEffort", "writerModel", "writerEffort",
+                "criticRounds", "criticCount", "authorSubagents", "thinkingHours",
+                "speedMode", "reasoningSummary", "workflowStages", "goalLoop",
+                "examinerPeriod", "workflowMode",
+            )
+            changed = [key for key in tracked if merged.get(key) != state.get(key)]
+            old_author_harness = None
+            new_author_harness = None
+            if state.get("goalThreadId") and "authorModel" in changed:
+                try:
+                    old_author_harness = providers.harness(state.get("authorModel"))
+                    new_author_harness = providers.harness(merged.get("authorModel"))
+                except (providers.ProviderError, TypeError, ValueError):
+                    pass
+
+            for key in (
+                "reviewModel", "reviewEffort", "authorModel", "authorEffort",
+                "criticModel", "criticEffort", "writerModel", "writerEffort",
+                "reasoningEffort", "criticRounds", "criticCount", "authorSubagents",
+                "thinkingHours", "speedMode", "reasoningSummary", "workflowStages",
+                "goalLoop", "examinerPeriod", "workflowMode", "apiWebSearch",
+            ):
+                state[key] = merged[key]
+            if "apiModels" in merged:
+                state["apiModels"] = merged["apiModels"]
+            else:
+                state.pop("apiModels", None)
+
+            if stages["author"]:
+                self._write_author_limit(float(state["thinkingHours"]))
+            self._save_job_settings(state)
+
+            if changed:
+                summary_text = "Updated: " + ", ".join(changed) + "."
+                if old_author_harness and new_author_harness and old_author_harness != new_author_harness:
+                    summary_text += (
+                        f" The proof author changed from {providers.PROVIDER_LABELS[old_author_harness]} to "
+                        f"{providers.PROVIDER_LABELS[new_author_harness]}; resuming will start a new conversation "
+                        "using the saved run files."
+                    )
+                self.add_trace({
+                    "kind": "status",
+                    "stage": state["stage"] or "solve",
+                    "node": state.get("activeNode") or "author",
+                    "label": "Job settings updated",
+                    "text": summary_text,
+                })
+            return {"changed": changed}
 
     def _new_goal_problem_locked(self):
         """Why this job cannot continue with a new goal now (set_new_goal()), or "" when it can."""
@@ -11979,7 +12096,7 @@ class Server(ThreadingHTTPServer):
             except (providers.ProviderError, TypeError, ValueError):
                 continue
             programs.add(program)
-            if kind in {providers.CODEX, providers.CLAUDE}:
+            if kind in {providers.CODEX, providers.CLAUDE, providers.AGY}:
                 sign_in.add(program)
         return programs, sign_in
 
@@ -12031,7 +12148,7 @@ class Server(ThreadingHTTPServer):
             # name (Codex, Claude) or abbreviation (API) keeps its capital.
             title = str(attention["title"])
             first = title.split(" ", 1)[0]
-            if first in {"Codex", "Claude"} or first.isupper() or first[1:] != first[1:].lower():
+            if first in {"Codex", "Claude", "Antigravity"} or first.isupper() or first[1:] != first[1:].lower():
                 return title
             return title[:1].lower() + title[1:]
         phase = state.get("phase")
@@ -12090,7 +12207,7 @@ class Server(ThreadingHTTPServer):
             try:
                 kind = providers.provider_kind(model)
                 row.update(program=providers.harness(model), modelLabel=providers.model_label(model),
-                           signIn=kind in {providers.CODEX, providers.CLAUDE})
+                           signIn=kind in {providers.CODEX, providers.CLAUDE, providers.AGY})
                 if kind == providers.API:
                     entry = providers.api_model(model)
                     row["connection"] = (entry or {}).get("sourceLabel") or (entry or {}).get("label") or ""
@@ -14830,6 +14947,8 @@ class Handler(BaseHTTPRequestHandler):
                 app.approve(body.get("statement"))
             elif request.path == "/set-author-time-limit":
                 app.set_author_time_limit(body.get("hours"))
+            elif request.path == "/update-job-settings":
+                app.update_job_settings(body)
             elif request.path == "/steer-author":
                 app.steer_author(body.get("instruction"))
             elif request.path == "/answer-author-question":

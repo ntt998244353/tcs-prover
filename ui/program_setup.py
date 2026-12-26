@@ -72,10 +72,10 @@ ACTION_PROGRAMS = ("codex", "claude")
 ACTIONS = ("install", "update", "sign-in", "use-folder")
 SIGN_IN_OPTIONS = {"codex": ("browser", "code"), "claude": ("subscription", "console")}
 NAMES = {"codex": providers.PROVIDER_LABELS[providers.CODEX], "claude": providers.PROVIDER_LABELS[providers.CLAUDE],
-         "latex": "LaTeX"}
+         "agy": providers.PROVIDER_LABELS[providers.AGY], "latex": "LaTeX"}
 # A program in a sentence: "the Codex CLI", "Claude Code".
-THE = {"codex": "the Codex CLI", "claude": "Claude Code", "latex": "LaTeX"}
-COMMANDS = {"codex": "codex", "claude": "claude"}
+THE = {"codex": "the Codex CLI", "claude": "Claude Code", "agy": "the Antigravity CLI", "latex": "LaTeX"}
+COMMANDS = {"codex": "codex", "claude": "claude", "agy": "agy"}
 
 # Limits, each shown on the page where it applies (no silent cut-off).
 CHECK_SECONDS = runtime.CLI_CHECK_SECONDS          # One status command (20 s).
