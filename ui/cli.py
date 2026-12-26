@@ -430,6 +430,20 @@ def main():
     )
     parser.add_argument("--no-browser", action="store_true")
     parser.add_argument(
+        "--port", type=int, default=PORT, metavar="PORT",
+        help=(
+            f"local HTTP port for the browser interface (default: {PORT}); "
+            "use 0 to let the OS choose a free port"
+        ),
+    )
+    parser.add_argument(
+        "--host", default=HOST, metavar="HOST",
+        help=(
+            f"local interface to bind (default: {HOST}); keep the default "
+            "127.0.0.1 unless you intend to expose this server"
+        ),
+    )
+    parser.add_argument(
         "--verbose-events", action="store_true",
         help="print every public JSONL event during a Markdown terminal run",
     )
@@ -458,7 +472,7 @@ def main():
         camel = f"{role}Model"
         parser.add_argument(
             f"-{camel}", f"--{camel}", f"--{role}-model",
-            dest=f"{role}_model", choices=MODELS,
+            dest=f"{role}_model",
             default=model_defaults[role],
             help=f"{role} model",
         )
@@ -531,13 +545,14 @@ def main():
             print(f"Cannot start headless proof: {exc}", file=sys.stderr)
             return 1
     try:
-        server = Server((HOST, PORT))
+        server = Server((args.host, args.port))
     except OSError as exc:
         if exc.errno != errno.EADDRINUSE:
             raise
         print(
-            f"Cannot start: local port {PORT} is already in use. "
-            "Close the existing process and try again.",
+            f"Cannot start: local port {args.port} is already in use. "
+            "Close the existing process, or choose another port with "
+            "--port.",
             file=sys.stderr,
         )
         return 1

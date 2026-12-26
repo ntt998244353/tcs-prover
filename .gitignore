@@ -11,7 +11,10 @@
 !web_ui.py
 !workflow_runner.py
 !requirements.txt
+!providers.example.yaml
+!deepseek-models.json
 !tests/
 !tests/*.py
+providers.yaml
 **/__pycache__/
 *.pyc

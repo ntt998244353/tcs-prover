@@ -481,11 +481,36 @@ function setProblemMode(mode) {
   updateModelSummary();
 }
 
+// Keep the model dropdowns synchronized with the provider registry.
+const modelSelects = ["reviewModel", "authorModel", "criticModel", "writerModel"];
+function populateModelSelects() {
+  const choices = state.workflow?.settings?.model_choices;
+  if (!choices || !choices.length) return;
+  for (const id of modelSelects) {
+    const select = ui[id];
+    const signature = JSON.stringify(choices.map((choice) => [choice.value, choice.label]));
+    if (select.dataset.choices !== signature) {
+      select.replaceChildren(...choices.map((choice) => {
+        const option = document.createElement("option");
+        option.value = choice.value;
+        option.textContent = choice.label;
+        return option;
+      }));
+      select.dataset.choices = signature;
+    }
+  }
+}
+
 // Keep the compact footer label synchronized with every model setting.
 function updateModelSummary() {
+  const choices = state.workflow?.settings?.model_choices || [];
+  const openaiModels = choices.filter((choice) => choice.provider === "openai")
+    .map((choice) => choice.value);
   const deepseekModel = "deepseek-v4-pro";
-  const name = (model) => model === "deepseek-v4-pro" ? "DeepSeek V4 Pro"
-    : model.split("-").at(-1).replace(/^./, (letter) => letter.toUpperCase());
+  const name = (model) => {
+    const choice = choices.find((entry) => entry.value === model);
+    return choice?.label || (model.split("-").at(-1).replace(/^./, (letter) => letter.toUpperCase()));
+  };
   const effectiveEffort = (model, effort) => model === deepseekModel
     ? (["low", "medium", "high"].includes(effort) ? "high" : "max")
     : effort;
@@ -504,9 +529,10 @@ function updateModelSummary() {
     ui.skipStatementReview.checked
   ) ? ""
     : `${role(ui.reviewModel.value, ui.reviewEffort.value)} review · `;
+  const customSelected = selectedModels.some((model) => !openaiModels.includes(model));
   const speed = ui.speedMode.value === "standard"
-    ? "Standard speed" : selectedModels.includes(deepseekModel)
-      ? "Fast for ChatGPT · Standard for DeepSeek" : "Fast 1.5×";
+    ? "Standard speed" : customSelected
+      ? "Fast for ChatGPT · Standard for other providers" : "Fast 1.5×";
   const log = {
     none: "Status-only log",
     concise: "Concise activity log",
@@ -1930,6 +1956,7 @@ function render(next) {
   if (phase === "input" && previousPhase !== "input") {
     const rounds = state.workflow?.settings?.critic_rounds || {};
     const hours = state.workflow?.settings?.thinking_hours || {};
+    populateModelSelects();
     ui.problem.value = state.draft || "";
     ui.latexInput.value = state.latexInput || "";
     ui.reviewModel.value = state.reviewModel || "gpt-6-astra";
@@ -1957,6 +1984,7 @@ function render(next) {
     setProblemMode(state.problemMode || "statement");
   }
   if (reviewReady && (previousPhase !== phase || reviewPending)) {
+    populateModelSelects();
     ui.fileManagement.checked = state.fileManagement !== false;
     ui.reviewModel.value = state.reviewModel || "gpt-6-astra";
     ui.authorModel.value = state.authorModel || "gpt-6-astra";

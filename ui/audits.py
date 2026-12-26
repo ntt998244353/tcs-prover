@@ -23,8 +23,26 @@ CONFIG_PATH = runtime.WORKFLOWS / "research_audit.yaml"
 KIMI_START_PROMPT = "Run the research audit."
 
 
+def _runtime_provider_rows():
+    """Append one auditor row per user-configured OpenAI-compatible provider."""
+    return [
+        {
+            "value": provider["id"],
+            "label": provider["name"],
+            "provider": "codex",
+            "model": provider["id"],
+            "effort": None,
+        }
+        for provider in runtime.custom_providers()
+    ]
+
+
 def load_config():
-    return yaml.safe_load(CONFIG_PATH.read_text(encoding="utf-8"))
+    config = yaml.safe_load(CONFIG_PATH.read_text(encoding="utf-8"))
+    return {
+        **config,
+        "models": [*config.get("models", []), *_runtime_provider_rows()],
+    }
 
 
 def default_settings():
@@ -156,8 +174,9 @@ def run_auditor(model, prompt, workspace, cancelled, on_activity=None):
         answer = Path(directory) / "answer.md"
         if model["provider"] == "codex":
             command = [
-                executable, "-m", model["model"],
+                executable, "-m", runtime.codex_model(model["model"]),
                 *(["-c", f"model_reasoning_effort={json.dumps(effort)}"] if effort else []),
+                *runtime.provider_arguments(model["model"]),
                 "-c", 'web_search="live"', "-c", "tools.web_search=true",
                 "--disable", "multi_agent", "--enable", "shell_tool",
                 "-C", str(workspace), "-s", "read-only", "-a", "never", "exec",
@@ -191,7 +210,9 @@ def run_auditor(model, prompt, workspace, cancelled, on_activity=None):
             raise RuntimeError(f"Unsupported audit provider: {provider}.")
         options = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
                    if os.name == "nt" else {"start_new_session": True})
-        environment = runtime.environment()
+        environment = runtime.environment(
+            model["model"] if provider == "codex" else None
+        )
         if provider == "kimi" and effort:
             # Kimi Code v2 applies this override to configured models too.
             environment["KIMI_MODEL_THINKING_EFFORT"] = effort

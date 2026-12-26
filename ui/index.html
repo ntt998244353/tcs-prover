@@ -85,13 +85,7 @@
               <div class="model-grid">
                 <div id="reviewModelSetting" class="round-setting model-setting">
                   <label for="reviewModel">Statement reviewer</label>
-                  <select id="reviewModel">
-                    <option value="gpt-6-astra" selected>Astra — default</option>
-                    <option value="gpt-5.6-sol">Sol</option>
-                    <option value="gpt-5.6-terra">Terra — balanced</option>
-                    <option value="gpt-5.6-luna">Luna — fastest</option>
-                    <option value="deepseek-v4-pro">DeepSeek V4 Pro — Official API</option>
-                  </select>
+                  <select id="reviewModel"></select>
                   <label class="effort-label" for="reviewEffort">Reasoning</label>
                   <select id="reviewEffort">
                     <option value="ultra" selected>Ultra — highest</option>
@@ -104,13 +98,7 @@
                 </div>
                 <div id="authorModelSetting" class="round-setting model-setting">
                   <label for="authorModel">Proof author</label>
-                  <select id="authorModel">
-                    <option value="gpt-6-astra" selected>Astra — default</option>
-                    <option value="gpt-5.6-sol">Sol</option>
-                    <option value="gpt-5.6-terra">Terra — balanced</option>
-                    <option value="gpt-5.6-luna">Luna — fastest</option>
-                    <option value="deepseek-v4-pro">DeepSeek V4 Pro — Official API</option>
-                  </select>
+                  <select id="authorModel"></select>
                   <label class="effort-label" for="authorEffort">Reasoning</label>
                   <select id="authorEffort">
                     <option value="ultra" selected>Ultra — highest</option>
@@ -123,13 +111,7 @@
                 </div>
                 <div id="criticModelSetting" class="round-setting model-setting">
                   <label for="criticModel">Independent critic</label>
-                  <select id="criticModel">
-                    <option value="gpt-6-astra" selected>Astra — default</option>
-                    <option value="gpt-5.6-sol">Sol</option>
-                    <option value="gpt-5.6-terra">Terra — balanced</option>
-                    <option value="gpt-5.6-luna">Luna — fastest</option>
-                    <option value="deepseek-v4-pro">DeepSeek V4 Pro — Official API</option>
-                  </select>
+                  <select id="criticModel"></select>
                   <label class="effort-label" for="criticEffort">Reasoning</label>
                   <select id="criticEffort">
                     <option value="ultra" selected>Ultra — highest</option>
@@ -142,13 +124,7 @@
                 </div>
                 <div id="writerModelSetting" class="round-setting model-setting">
                   <label for="writerModel">LaTeX writer</label>
-                  <select id="writerModel">
-                    <option value="gpt-6-astra" selected>Astra — default</option>
-                    <option value="gpt-5.6-sol">Sol</option>
-                    <option value="gpt-5.6-terra">Terra — balanced</option>
-                    <option value="gpt-5.6-luna">Luna — fastest</option>
-                    <option value="deepseek-v4-pro">DeepSeek V4 Pro — Official API</option>
-                  </select>
+                  <select id="writerModel"></select>
                   <label class="effort-label" for="writerEffort">Reasoning</label>
                   <select id="writerEffort">
                     <option value="ultra" selected>Ultra — highest</option>
@@ -161,9 +137,10 @@
                 </div>
               </div>
               <p id="modelHelp" class="help model-help">
-                Astra and Ultra are the defaults for every role. DeepSeek remains
-                available through the official API with DEEPSEEK_API_KEY and
-                always runs at standard speed.
+                Astra and Ultra are the defaults for every role. The DeepSeek
+                official API and any additional OpenAI-compatible endpoint
+                configured through <code>providers.yaml</code> or
+                <code>TCS_PROVER_CUSTOM_*</code> are listed here.
               </p>
               <input id="reasoningEffort" type="hidden" value="ultra">
               <div class="prompt-setting">

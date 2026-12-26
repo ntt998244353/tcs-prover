@@ -120,6 +120,7 @@ class Runtime:
     render_template = staticmethod(lambda template, values: template.format(**values))
     codex = staticmethod(lambda: "codex-test")
     provider_arguments = staticmethod(lambda model: [])
+    codex_model = staticmethod(lambda model: model)
     speed_arguments = staticmethod(lambda speed, model: [])
     context_cache_arguments = staticmethod(lambda: [])
     environment = staticmethod(lambda model: {})

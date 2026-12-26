@@ -31,7 +31,6 @@ except ImportError as exc:
 ROOT = Path(__file__).resolve().parent
 WORKFLOWS = ROOT / "workflows"
 MARKER = "[STATEMENT]"
-MODELS = ("gpt-6-astra", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "deepseek-v4-pro")
 MODEL, EFFORT = "gpt-6-astra", "ultra"
 EFFORTS = ("low", "medium", "high", "xhigh", "max", "ultra")
 SPEEDS, DEFAULT_SPEED = ("standard", "fast"), "fast"
@@ -45,25 +44,286 @@ _GOAL_LIFECYCLE = ("goal", "continuation", "compaction", "repair", "resume")
 _GOAL_STAGES = {"initial": "solve", "resume": "repair", "failure": "failure"}
 
 
-DEEPSEEK_MODEL_CATALOG = ROOT / "deepseek-models.json"
+class Error(RuntimeError):
+    """Show a short, understandable failure."""
 
+
+# Built-in ChatGPT / OpenAI API models. They use the Codex login or the OpenAI
+# API without any custom provider configuration.
+OPENAI_MODELS = ("gpt-6-astra", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna")
+
+# Built-in DeepSeek provider through the official DeepSeek API.
+DEEPSEEK_PROVIDER = "deepseek"
 DEEPSEEK_MODEL = "deepseek-v4-pro"
-
-REASONING_SUMMARIES = ("none", "concise", "detailed")
-
-DEFAULT_REASONING_SUMMARY = "concise"
+DEEPSEEK_BASE_URL = "https://api.deepseek.com"
+DEEPSEEK_KEY_ENV = "DEEPSEEK_API_KEY"
+DEEPSEEK_TOKEN_ENV = "TCS_PROVER_DEEPSEEK_TOKEN"
+DEEPSEEK_MODEL_CATALOG = ROOT / "deepseek-models.json"
 
 OPENAI_PROVIDER = "openai"
 
-DEEPSEEK_PROVIDER = "deepseek"
-
-DEEPSEEK_BASE_URL = "https://api.deepseek.com"
-
-DEEPSEEK_KEY_ENV = "DEEPSEEK_API_KEY"
-
-DEEPSEEK_TOKEN_ENV = "TCS_PROVER_DEEPSEEK_TOKEN"
-
 CUSTOM_PROVIDER_LOGIN_PLACEHOLDER = "tcs-prover-custom-provider"
+
+REASONING_SUMMARIES = ("none", "concise", "detailed")
+DEFAULT_REASONING_SUMMARY = "concise"
+
+# One additional OpenAI-compatible provider can be configured purely with
+# environment variables. It is enabled as soon as TCS_PROVER_CUSTOM_BASE_URL
+# is set; providers.yaml (or TCS_PROVER_PROVIDERS_FILE) configures more.
+CUSTOM_PROVIDER_ENV = {
+    "name": "TCS_PROVER_CUSTOM_NAME",
+    "model": "TCS_PROVER_CUSTOM_MODEL",
+    "base_url": "TCS_PROVER_CUSTOM_BASE_URL",
+    "api_key": "TCS_PROVER_CUSTOM_API_KEY",
+    "wire_api": "TCS_PROVER_CUSTOM_WIRE_API",
+    "catalog": "TCS_PROVER_CUSTOM_MODEL_CATALOG",
+}
+CUSTOM_PROVIDER_DEFAULT_MODEL = "custom-model"
+CUSTOM_PROVIDER_TOKEN_ENV = "TCS_PROVER_CUSTOM_TOKEN"
+PROVIDERS_FILE_ENV = "TCS_PROVER_PROVIDERS_FILE"
+PROVIDERS_FILE = ROOT / "providers.yaml"
+
+# Claude Code's own gateway configuration. When ~/.claude/settings.json
+# defines ANTHROPIC_BASE_URL + ANTHROPIC_AUTH_TOKEN, that same OpenAI-compatible
+# endpoint is offered as a provider so TCS Prover and Claude Code share one
+# billing account without duplicating the token.
+CLAUDE_SETTINGS_PATH = Path.home() / ".claude" / "settings.json"
+CLAUDE_GATEWAY_ID = "claude-gateway"
+CLAUDE_GATEWAY_TOKEN_ENV = "TCS_PROVER_CLAUDE_GATEWAY_TOKEN"
+CLAUDE_GATEWAY_CATALOG = ROOT / ".claude-gateway-models.json"
+
+
+def _slug(value):
+    """Return one safe provider id accepted by Codex config keys."""
+    slug = re.sub(r"[^A-Za-z0-9_-]+", "-", str(value).strip().lower())
+    return slug.strip("-") or "custom"
+
+
+def _provider_id_token(provider_id):
+    """Return the uppercase environment token name for one provider id."""
+    return f"TCS_PROVER_{provider_id.upper().replace('-', '_')}_TOKEN"
+
+
+def _model_catalog_for(slug, display_name=None, description=None):
+    """Build a Codex Responses model-catalog entry for one arbitrary model.
+
+    Codex CLI 0.154+ only accepts ``wire_api="responses"`` for custom
+    providers, and a Responses provider needs a model catalog whose ``slug``
+    matches the model id passed with ``-m``. Clone the built-in DeepSeek entry
+    (a known-good catalog) and swap the slug and display fields.
+    """
+    try:
+        template = json.loads(DEEPSEEK_MODEL_CATALOG.read_text(encoding="utf-8"))
+        rows = template.get("models") if isinstance(template, dict) else None
+        base = rows[0] if isinstance(rows, list) and rows else {}
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        base = {}
+    entry = dict(base)
+    entry.update({
+        "slug": slug,
+        "display_name": display_name or slug,
+        "description": description or "OpenAI-compatible model.",
+    })
+    return {"models": [entry]}
+
+
+def _write_model_catalog(slug, path, display_name=None, description=None):
+    """Write a model catalog for ``slug`` to ``path`` and return the path."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps(_model_catalog_for(slug, display_name, description),
+                   ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    return path
+
+
+def _env_provider():
+    """Return the single env-configured custom provider, if enabled."""
+    base_url = os.environ.get(CUSTOM_PROVIDER_ENV["base_url"], "").strip()
+    if not base_url:
+        return None
+    name = os.environ.get(CUSTOM_PROVIDER_ENV["name"], "").strip() or "Custom"
+    model = (
+        os.environ.get(CUSTOM_PROVIDER_ENV["model"], "").strip()
+        or CUSTOM_PROVIDER_DEFAULT_MODEL
+    )
+    wire_api = (
+        os.environ.get(CUSTOM_PROVIDER_ENV["wire_api"], "").strip()
+        or "responses"
+    )
+    catalog = os.environ.get(CUSTOM_PROVIDER_ENV["catalog"], "").strip() or None
+    if wire_api == "responses" and not catalog:
+        catalog = str(_write_model_catalog(
+            model, STRUCTURED_WORKSPACE / "custom-models.json", name,
+        ))
+    return {
+        "id": "custom",
+        "name": name,
+        "model": model,
+        "base_url": base_url,
+        "key_env": CUSTOM_PROVIDER_ENV["api_key"],
+        "token_env": CUSTOM_PROVIDER_TOKEN_ENV,
+        "wire_api": wire_api,
+        "catalog": catalog,
+        "effort_mode": "pass",
+        "native_schema": False,
+        "supports_fast": False,
+    }
+
+
+def _claude_settings_env():
+    """Return the env block from Claude Code's settings, if readable."""
+    try:
+        value = json.loads(CLAUDE_SETTINGS_PATH.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        return {}
+    env = value.get("env") if isinstance(value, dict) else None
+    return env if isinstance(env, dict) else {}
+
+
+def _claude_gateway_provider():
+    """Expose Claude Code's gateway as one custom provider, when configured."""
+    env = _claude_settings_env()
+    base_url = str(env.get("ANTHROPIC_BASE_URL") or "").strip()
+    token = str(env.get("ANTHROPIC_AUTH_TOKEN") or "").strip()
+    if not base_url or not token:
+        return None
+    model = (
+        str(env.get("ANTHROPIC_DEFAULT_OPUS_MODEL") or "").strip()
+        or str(env.get("ANTHROPIC_DEFAULT_FABLE_MODEL") or "").strip()
+        or str(env.get("ANTHROPIC_DEFAULT_SONNET_MODEL") or "").strip()
+        or str(env.get("ANTHROPIC_DEFAULT_HAIKU_MODEL") or "").strip()
+        or "gpt-6-astra"
+    )
+    base_url = base_url.rstrip("/")
+    if not base_url.endswith("/v1"):
+        base_url += "/v1"
+    catalog = str(_write_model_catalog(
+        model, CLAUDE_GATEWAY_CATALOG, "Claude Code gateway",
+    ))
+    return {
+        "id": CLAUDE_GATEWAY_ID,
+        "name": "Claude Code gateway",
+        "model": model,
+        "base_url": base_url,
+        "key_env": None,
+        "token_env": CLAUDE_GATEWAY_TOKEN_ENV,
+        "key": token,
+        "wire_api": "responses",
+        "catalog": catalog,
+        "effort_mode": "pass",
+        "native_schema": False,
+        "supports_fast": False,
+    }
+
+
+def _read_providers_file():
+    """Read providers.yaml, or return [] when it is absent."""
+    path = Path(os.environ.get(PROVIDERS_FILE_ENV, PROVIDERS_FILE))
+    if not path.is_file():
+        return []
+    try:
+        value = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    except (OSError, UnicodeError, yaml.YAMLError) as exc:
+        raise Error(f"Cannot read provider configuration {path}: {exc}") from exc
+    rows = value.get("providers") if isinstance(value, dict) else None
+    if not isinstance(rows, list):
+        raise Error(f"Provider configuration {path} must contain a providers list.")
+    providers = []
+    for index, row in enumerate(rows):
+        if not isinstance(row, dict):
+            raise Error(
+                f"Provider configuration {path} row {index + 1} is not an object."
+            )
+        provider_id = _slug(row.get("id") or row.get("name"))
+        model = str(row.get("model") or "").strip()
+        base_url = str(row.get("base_url") or "").strip()
+        if not model or not base_url:
+            raise Error(
+                f"Provider configuration {path} row {index + 1} needs model and base_url."
+            )
+        key_env = str(
+            row.get("env_key")
+            or f"TCS_PROVER_{provider_id.upper().replace('-', '_')}_API_KEY"
+        ).strip()
+        token_env = str(
+            row.get("token_env") or _provider_id_token(provider_id)
+        ).strip()
+        providers.append({
+            "id": provider_id,
+            "name": str(row.get("name") or provider_id).strip() or provider_id,
+            "model": model,
+            "base_url": base_url,
+            "key_env": key_env,
+            "token_env": token_env,
+            "wire_api": str(row.get("wire_api") or "responses").strip(),
+            "catalog": (
+                str(row.get("model_catalog") or "").strip() or None
+            ),
+            "effort_mode": str(row.get("effort") or "pass").strip(),
+            "native_schema": bool(row.get("native_schema", False)),
+            "supports_fast": bool(row.get("fast", False)),
+        })
+        if providers[-1]["wire_api"] == "responses" and not providers[-1]["catalog"]:
+            providers[-1]["catalog"] = str(_write_model_catalog(
+                model, STRUCTURED_WORKSPACE / f"{provider_id}-models.json",
+                providers[-1]["name"],
+            ))
+    return providers
+
+
+def custom_providers():
+    """Return every user-configured custom provider (env first, then file)."""
+    providers = {}
+    for provider in [
+        *_read_providers_file(), _env_provider(), _claude_gateway_provider(),
+    ]:
+        if provider:
+            providers[provider["id"]] = provider
+    return list(providers.values())
+
+
+def available_models():
+    """Return every selectable model value in a stable order."""
+    return (
+        *OPENAI_MODELS, DEEPSEEK_MODEL,
+        *(provider["id"] for provider in custom_providers()),
+    )
+
+
+MODELS = available_models()
+
+
+def model_choices():
+    """Return every selectable model with a display label and provider id."""
+    choices = []
+    for model in available_models():
+        provider = provider_of(model)
+        if provider is None:
+            choices.append({"value": model, "label": model, "provider": None})
+            continue
+        name = provider.get("name") or model
+        if provider["id"] == OPENAI_PROVIDER:
+            label = model.split("-")[-1].title()
+            choices.append({"value": model, "label": label, "provider": provider["id"]})
+        elif provider["id"] == DEEPSEEK_PROVIDER:
+            choices.append({
+                "value": model, "label": "DeepSeek V4 Pro", "provider": provider["id"],
+            })
+        else:
+            display_model = provider.get("model") or model
+            label = (
+                f"{provider['name']} ({display_model})"
+                if display_model and display_model != provider["id"]
+                else provider["name"]
+            )
+            choices.append({
+                "value": provider["id"], "label": label,
+                "provider": provider["id"],
+            })
+    return choices
 
 STRUCTURED_MAX_ATTEMPTS = 2
 
@@ -99,10 +359,6 @@ EMIT_LOCK = threading.Lock()
 REVIEW_MODEL = MODEL
 REVIEW_MODELS = MODELS
 REVIEW_EFFORT = EFFORT
-
-
-class Error(RuntimeError):
-    """Show a short, understandable failure."""
 
 
 class WorkflowPaused(Error):
@@ -184,7 +440,10 @@ def chosen_model(value):
     """Require one supported base model."""
 
     if value not in MODELS:
-        raise Error("Choose Astra, Sol, Terra, Luna, or DeepSeek V4 Pro.")
+        raise Error(
+            "Choose a supported model, or add a provider in providers.yaml "
+            "or TCS_PROVER_CUSTOM_*."
+        )
     return value
 
 
@@ -242,18 +501,24 @@ def environment(model=None):
     env = os.environ.copy()
     env.pop("OPENAI_API_KEY", None)
     env.pop("CODEX_API_KEY", None)
-    normalized_deepseek_key = deepseek_key()
+    provider = provider_of(model) if model is not None else None
+    # Never leak a custom provider's credential through another env name.
+    for custom in custom_providers():
+        env.pop(custom["key_env"], None)
+        env.pop(custom["token_env"], None)
+    # Do not leak credentials left behind by obsolete provider configurations.
     env.pop(DEEPSEEK_KEY_ENV, None)
     env.pop(DEEPSEEK_TOKEN_ENV, None)
-    # Do not leak credentials left behind by obsolete provider configurations.
+    env.pop(CUSTOM_PROVIDER_ENV["api_key"], None)
+    env.pop(CUSTOM_PROVIDER_TOKEN_ENV, None)
     env.pop("OPENROUTER_API_KEY", None)
     env.pop("TCS_PROVER_OPENROUTER_TOKEN", None)
-    provider = model_provider(model) if model is not None else OPENAI_PROVIDER
-    if provider == DEEPSEEK_PROVIDER:
-        if normalized_deepseek_key:
+    if provider is not None and provider["id"] != OPENAI_PROVIDER:
+        secret = provider_key(provider)
+        if secret:
             # The custom provider reads this environment value and adds the
             # Bearer scheme. The credential never appears in process arguments.
-            env[DEEPSEEK_TOKEN_ENV] = normalized_deepseek_key
+            env[provider["token_env"]] = secret
             # Forced API login requires a nonempty OPENAI_API_KEY before it
             # initializes any custom provider. Use a public placeholder here;
             # provider authentication still comes exclusively from the token.
@@ -382,55 +647,102 @@ def pending_author_steer(path, delivered_id=None):
         return None
     return command_id, instruction
 
+def provider_of(model):
+    """Return the provider configuration for one model value.
+
+    Unknown model values return None; they behave like plain Codex models
+    (no custom provider wiring), matching older audit rows that pass an
+    arbitrary codex ``-m`` name.
+    """
+
+    if model == DEEPSEEK_MODEL:
+        return {
+            "id": DEEPSEEK_PROVIDER,
+            "name": "DeepSeek",
+            "model": DEEPSEEK_MODEL,
+            "base_url": DEEPSEEK_BASE_URL,
+            "key_env": DEEPSEEK_KEY_ENV,
+            "token_env": DEEPSEEK_TOKEN_ENV,
+            "wire_api": "responses",
+            "catalog": str(DEEPSEEK_MODEL_CATALOG),
+            "effort_mode": "deepseek",
+            "native_schema": False,
+            "supports_fast": False,
+        }
+    if model in OPENAI_MODELS:
+        return {
+            "id": OPENAI_PROVIDER,
+            "name": "ChatGPT",
+            "model": model,
+            "base_url": None,
+            "key_env": None,
+            "token_env": None,
+            "wire_api": None,
+            "catalog": None,
+            "effort_mode": "pass",
+            "native_schema": True,
+            "supports_fast": True,
+        }
+    return next(
+        (provider for provider in custom_providers() if provider["id"] == model),
+        None,
+    )
+
 def model_provider(model):
     """Return the Codex provider id for one supported model."""
 
-    model = chosen_model(model)
-    if model == DEEPSEEK_MODEL:
-        return DEEPSEEK_PROVIDER
-    return OPENAI_PROVIDER
+    provider = provider_of(model)
+    if provider is None:
+        raise Error(
+            f"Unknown model {model!r}; choose one supported model or add a "
+            "provider in providers.yaml or TCS_PROVER_CUSTOM_*."
+        )
+    return provider["id"]
 
 def is_deepseek_model(model):
     """Return whether the official DeepSeek V4 Pro model is selected."""
 
     return chosen_model(model) == DEEPSEEK_MODEL
 
+def is_custom_provider_model(model):
+    """Return whether the model belongs to a user-configured provider."""
+
+    provider = provider_of(model)
+    return provider is not None and provider["id"] not in {
+        OPENAI_PROVIDER, DEEPSEEK_PROVIDER,
+    }
+
 def provider_arguments(model):
     """Define an isolated custom provider without editing user configuration."""
 
-    provider = model_provider(model)
-    if provider == OPENAI_PROVIDER:
+    provider = provider_of(model)
+    if provider is None or provider["id"] == OPENAI_PROVIDER:
         return []
-    return [
+    arguments = [
         # Keep ChatGPT login state from overriding custom-provider API auth.
-        "-c", (
-            "model_catalog_json="
-            f"{json.dumps(str(DEEPSEEK_MODEL_CATALOG))}"
-        ),
         "-c", 'preferred_auth_method="apikey"',
         "-c", 'forced_login_method="api"',
-        "-c", f'model_provider="{provider}"',
-        "-c", f'model_providers.{provider}.name="DeepSeek"',
+        "-c", f'model_provider="{provider["id"]}"',
+        "-c", f'model_providers.{provider["id"]}.name="{provider["name"]}"',
         "-c", (
-            f'model_providers.{provider}.base_url="{DEEPSEEK_BASE_URL}"'
+            f'model_providers.{provider["id"]}.base_url='
+            f'"{provider["base_url"]}"'
         ),
         "-c", (
-            f'model_providers.{provider}.env_key="{DEEPSEEK_TOKEN_ENV}"'
+            f'model_providers.{provider["id"]}.env_key='
+            f'"{provider["token_env"]}"'
         ),
-        "-c", f'model_providers.{provider}.wire_api="responses"',
+        "-c", f'model_providers.{provider["id"]}.wire_api="{provider["wire_api"]}"',
         "-c", (
-            f'model_providers.{provider}.supports_websockets=false'
+            f'model_providers.{provider["id"]}.supports_websockets=false'
         ),
     ]
-
-def require_model_credentials(model):
-    """Fail before launching Codex when a third-party credential is missing."""
-
-    if model_provider(model) == DEEPSEEK_PROVIDER and not deepseek_key():
-        raise Error(
-            f"Set {DEEPSEEK_KEY_ENV} before using DeepSeek V4 Pro through "
-            "the official API."
-        )
+    catalog = provider.get("catalog")
+    if catalog:
+        arguments[0:0] = [
+            "-c", f"model_catalog_json={json.dumps(str(catalog))}",
+        ]
+    return arguments
 
 def normalized_key(environment_name):
     """Return a normalized provider key without exposing it in diagnostics."""
@@ -440,10 +752,50 @@ def normalized_key(environment_name):
         value = value[7:].strip()
     return value
 
+def codex_model(model):
+    """Return the model id actually sent to Codex for one selected value."""
+
+    provider = provider_of(model)
+    if provider is None:
+        return model
+    return provider.get("model") or model
+
+def provider_key(provider):
+    """Return the credential value for one provider, if configured."""
+    if provider is None:
+        return ""
+    if provider.get("key"):
+        return str(provider["key"]).strip()
+    key_env = provider.get("key_env") or provider.get("token_env")
+    return normalized_key(key_env) if key_env else ""
+
 def deepseek_key():
     """Return the official DeepSeek API key, if configured."""
 
     return normalized_key(DEEPSEEK_KEY_ENV)
+
+def require_model_credentials(model):
+    """Fail before launching Codex when a third-party credential is missing."""
+
+    provider = provider_of(model)
+    if provider is None:
+        raise Error(
+            f"Unknown model {model!r}; choose one supported model or add a "
+            "provider in providers.yaml or TCS_PROVER_CUSTOM_*."
+        )
+    if provider["id"] == OPENAI_PROVIDER:
+        return
+    missing = provider.get("key_env") or provider.get("token_env")
+    if not provider_key(provider):
+        if provider["id"] == DEEPSEEK_PROVIDER:
+            raise Error(
+                f"Set {DEEPSEEK_KEY_ENV} before using DeepSeek V4 Pro through "
+                "the official API."
+            )
+        raise Error(
+            f"Set {missing} before using {provider['name']} through the "
+            f"configured OpenAI-compatible API."
+        )
 
 def verify_model_credentials(model):
     """Check locally that the selected model has its required credential."""
@@ -455,7 +807,8 @@ def effective_effort(model, effort):
 
     model = chosen_model(model)
     effort = chosen_effort(effort)
-    if not is_deepseek_model(model):
+    provider = provider_of(model)
+    if provider is None or provider.get("effort_mode") != "deepseek":
         return effort
     # The official API/catalog names V4 Pro's maximum effort `max`.
     if effort in {"low", "medium", "high"}:
@@ -479,12 +832,18 @@ def effective_speed(model, speed):
     """Fast service tier is OpenAI-specific; custom-provider calls stay standard."""
 
     speed = chosen_speed(speed)
-    return speed if model_provider(model) == OPENAI_PROVIDER else "standard"
+    provider = provider_of(model)
+    if provider is not None and provider["id"] == OPENAI_PROVIDER:
+        return speed
+    if provider is not None and provider.get("supports_fast"):
+        return speed
+    return "standard"
 
 def structured_prompt_for_model(prompt, schema_value, model):
     """Expose the JSON contract when a model lacks schema enforcement."""
 
-    if not is_deepseek_model(model):
+    provider = provider_of(model)
+    if provider is not None and provider.get("native_schema"):
         return prompt
     schema = json.dumps(schema_value, ensure_ascii=False, sort_keys=True)
     return (
@@ -549,7 +908,8 @@ def validate_json_schema(value, schema, path="$"):
 def output_schema_arguments(model, schema_path):
     """Use provider enforcement only when the selected model supports it."""
 
-    if is_deepseek_model(model):
+    provider = provider_of(model)
+    if provider is not None and not provider.get("native_schema"):
         return []
     return ["--output-schema", str(schema_path)]
 
@@ -601,7 +961,7 @@ def run_structured_attempt(
         schema.write_text(json.dumps(schema_value), encoding="utf-8")
         schema_arguments = output_schema_arguments(model, schema)
         command = [
-            codex(), "-m", model, "-c", f'model_reasoning_effort="{effort}"',
+            codex(), "-m", codex_model(model), "-c", f'model_reasoning_effort="{effort}"',
             *provider_arguments(model),
             *speed_arguments(speed, model), *context_cache_arguments(),
             "-c", f'model_reasoning_summary="{summary}"',
@@ -746,9 +1106,14 @@ def run_structured_attempt(
             )
         if code:
             detail = "\n".join((*provider_errors, *stderr_lines)).strip()
-            secret = deepseek_key()
+            provider = provider_of(model)
+            secret = provider_key(provider) if provider is not None else ""
             if secret:
                 detail = detail.replace(secret, "[REDACTED]")
+                for custom in custom_providers():
+                    key = provider_key(custom)
+                    if key:
+                        detail = detail.replace(key, "[REDACTED]")
             detail = _clipped(detail, 8000)
             raise Error(
                 f"Codex {stage} failed: {detail}"
@@ -921,7 +1286,7 @@ def structured(
     summary = reasoning_summary(model, summary)
     require_model_credentials(model)
     prompt = structured_prompt_for_model(prompt, schema_value, model)
-    if timeout is None and is_deepseek_model(model):
+    if timeout is None and (provider_of(model) or {}).get("id") != OPENAI_PROVIDER:
         timeout = STRUCTURED_ATTEMPT_TIMEOUT_SECONDS.get(stage, 900)
     try:
         attempts = int(attempts)
@@ -963,7 +1328,7 @@ def structured(
                     if attempts > 1 else ""
                 )
                 raise Error(f"{exc}{suffix}") from exc
-            if stage in {"review", "critic"} and is_deepseek_model(model):
+            if stage in {"review", "critic"} and (provider_of(model) or {}).get("id") != OPENAI_PROVIDER:
                 attempt_effort = effective_effort(model, "medium")
             emit(
                 "status", stage, label="Retrying timed-out model request",
@@ -972,7 +1337,7 @@ def structured(
                     + (
                         f" at {attempt_effort} reasoning effort."
                         if stage in {"review", "critic"}
-                        and is_deepseek_model(model)
+                        and (provider_of(model) or {}).get("id") != OPENAI_PROVIDER
                         else "."
                     )
                 ),
@@ -1234,7 +1599,7 @@ def goal_session(runtime, prompt, *, prompts, settings, options, features=(),
         })
         rpc.send({"method": "initialized", "params": {}})
         thread_options = {
-            "model": model, "cwd": str(directory), "runtimeWorkspaceRoots": [str(directory)],
+            "model": runtime.codex_model(model), "cwd": str(directory), "runtimeWorkspaceRoots": [str(directory)],
             "sandbox": "workspace-write", "approvalPolicy": "never",
             "config": {"model_reasoning_effort": settings["effort"], "model_reasoning_summary": summary,
                 "web_search": "live", "tools": {"web_search": True},
@@ -2490,9 +2855,9 @@ def main(argv=None):
     configure_standard_streams()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("workflows", nargs="+", help="YAML files, executed in order")
-    parser.add_argument("--model", choices=MODELS, default=MODEL)
+    parser.add_argument("--model", default=MODEL)
     for role in ("author", "critic", "writer"):
-        parser.add_argument(f"--{role}-model", choices=MODELS)
+        parser.add_argument(f"--{role}-model")
         parser.add_argument(f"--{role}-effort", choices=EFFORTS)
     parser.add_argument("--reasoning-effort", dest="effort", choices=EFFORTS, default=EFFORT)
     parser.add_argument("--speed", choices=SPEEDS, default=DEFAULT_SPEED)

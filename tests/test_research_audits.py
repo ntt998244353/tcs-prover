@@ -39,7 +39,8 @@ class AuditCatalogTests(unittest.TestCase):
         }
         rows = {row["value"]: row for row in audits.load_config()["models"]}
         self.assertEqual(rows.pop("none"), {"value": "none", "label": "None"})
-        self.assertEqual(set(rows), set(expected))
+        # Custom OpenAI-compatible providers configured at runtime add extra rows.
+        self.assertTrue(expected.keys() <= set(rows))
         for value, fields in expected.items():
             with self.subTest(value=value):
                 self.assertEqual(tuple(rows[value].get(key) for key in ("label", "provider", "model", "effort")), fields)
@@ -969,7 +970,9 @@ class AuditProviderTests(unittest.TestCase):
         self.assertNotIn("resume", self.command)
 
     def test_codex_uses_selected_effort_including_yaml_customization(self):
-        models = [row for row in audits.load_config()["models"] if row.get("provider") == "codex"]
+        models = [row for row in audits.load_config()["models"]
+                  if row.get("provider") == "codex"
+                  and row["model"] not in {p["id"] for p in audits.runtime.custom_providers()}]
         models.append({"provider": "codex", "model": "custom-codex", "effort": "medium"})
         for model in models:
             with self.subTest(model=model["model"]), tempfile.TemporaryDirectory() as directory, patch.object(audits, "resolve_executable", return_value="codex"), patch.object(audits.subprocess, "Popen", side_effect=self.fake_process):

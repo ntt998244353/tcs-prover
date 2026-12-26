@@ -1,0 +1,37 @@
+# Optional OpenAI-compatible providers.
+#
+# Copy this file to `providers.yaml` (kept out of git) and fill in one or more
+# providers. Each provider opens one selectable model in the UI and CLI whose
+# value is its `id`. All model calls still run through the Codex CLI, which
+# reads `base_url` / `env_key` / `wire_api` below.
+#
+# Env variables override the file lookup:
+#   TCS_PROVER_PROVIDERS_FILE=/path/to/providers.yaml
+# You can also configure a single provider without a file using
+#   TCS_PROVER_CUSTOM_*  (see README).
+#
+# `env_key`   - environment variable the Codex CLI reads the API key from.
+# `token_env` - optional; defaults to TCS_PROVER_<ID>_TOKEN. TCS Prover copies
+#               the key from `env_key` into `token_env` for the child process.
+# `wire_api`  - "responses" (the only value Codex CLI accepts for custom
+#               providers). A model catalog is generated automatically when
+#               `model_catalog` is not given.
+# `model_catalog` - optional JSON model-metadata file for the Responses API.
+# `effort`    - "pass" (default) forwards the shared effort unchanged, or
+#               "deepseek" applies DeepSeek's high/max normalization.
+# `fast`      - false (default). Only the ChatGPT provider supports Fast tier.
+providers:
+  - id: my-llm
+    name: My LLM
+    model: my-model
+    base_url: https://api.my-llm.com/v1
+    env_key: MY_LLM_API_KEY
+    wire_api: responses
+
+  - id: resp-endpoint
+    name: Responses Endpoint
+    model: resp-model
+    base_url: https://api.example.com
+    env_key: RESP_ENDPOINT_API_KEY
+    wire_api: responses
+    model_catalog: /absolute/path/to/catalog.json

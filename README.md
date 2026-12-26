@@ -17,9 +17,10 @@ The Codex CLI provides the local author session and model-call runtime. The
 author keeps the same conversation while it works; files preserve its assignment,
 attempt history, and proved results across interruptions or context compaction.
 Astra with Ultra reasoning and Fast generation are the defaults for every
-role. DeepSeek V4 Pro is an additional
+role. DeepSeek V4 Pro is an additional built-in
 model option that uses the same harness pipeline through DeepSeek's official
-API.
+API, and any other OpenAI-compatible endpoint can be added as a custom provider
+(see below).
 
 
 ## Install and run
@@ -38,8 +39,9 @@ python3 web_ui.py
 ```
 
 The Web UI opens locally with Astra, Ultra, and Fast defaults for
-the reviewer, proof author, critic, and LaTeX writer. The DeepSeek setup below
-is needed only when you select DeepSeek for one or more roles.
+the reviewer, proof author, critic, and LaTeX writer. The provider setup below
+is needed only when you select DeepSeek or a custom OpenAI-compatible endpoint
+for one or more roles.
 
 ## How to use DeepSeek
 
@@ -76,7 +78,21 @@ From the repository directory:
 python3 web_ui.py
 ```
 
-Open **Advanced**, then select **DeepSeek V4 Pro — Official API** for any roles
+The browser interface listens on `127.0.0.1:8765` by default. Choose another
+local port when 8765 is taken (or run several instances at once):
+
+```bash
+python3 web_ui.py --port 9000        # use a specific port
+python3 web_ui.py --port 0           # let the OS pick a free port
+python3 web_ui.py --host 0.0.0.0     # bind every interface (see the warning below)
+```
+
+`--host` defaults to the loopback address `127.0.0.1`. Binding a wildcard or
+LAN address exposes the server to other machines; the launch token still
+gates every request, but prefer the default when you do not need remote access.
+The printed launch URL always reflects the actual bound host and port.
+
+Open **Advanced**, then select **DeepSeek V4 Pro** for any roles
 you want DeepSeek to handle. Selecting it for all four model roles means that
 the statement reviewer, author, critic, and LaTeX writer all use DeepSeek.
 A Codex/ChatGPT login is not required for roles that use DeepSeek.
@@ -97,6 +113,98 @@ If the UI reports that `DEEPSEEK_API_KEY` is missing, stop the Web UI, export
 the key in the Terminal that will launch it, and start it again. If DeepSeek
 returns an authentication error, verify that this is an active official API
 key and that no extra quotation marks were copied into its value.
+
+## How to use any OpenAI-compatible API
+
+Any endpoint that speaks an OpenAI-compatible protocol can be wired in as a
+custom provider. The selected key is passed through environment-backed
+authentication to each child process and is never placed in process arguments,
+your `~/.codex/config.toml`, the UI, or run artifacts.
+
+### Option A: one provider via environment variables
+
+Set these in the Terminal that starts the Web UI (or in your shell startup):
+
+```bash
+export TCS_PROVER_CUSTOM_BASE_URL="https://api.example.com/v1"   # required
+export TCS_PROVER_CUSTOM_API_KEY="sk-..."
+export TCS_PROVER_CUSTOM_MODEL="my-model"        # model id sent to the endpoint
+export TCS_PROVER_CUSTOM_NAME="My LLM"           # optional display name
+export TCS_PROVER_CUSTOM_WIRE_API="responses"    # optional; responses is the default
+export TCS_PROVER_CUSTOM_MODEL_CATALOG="/path/to/catalog.json"   # optional
+```
+
+With `TCS_PROVER_CUSTOM_BASE_URL` set, a model named `custom` appears in the
+**Advanced** model menus (shown with its configured display name). When the
+key is missing, the UI reports which variable to set. The shared reasoning
+effort is forwarded unchanged to this provider, and calls run at Standard
+speed because the Fast service tier is specific to ChatGPT models.
+
+### Option B: multiple providers in a file
+
+Copy `providers.example.yaml` to `providers.yaml` (kept out of git) and list
+one or more endpoints. Each provider opens one selectable model whose value is
+its `id`:
+
+```yaml
+providers:
+  - id: my-llm
+    name: My LLM
+    model: my-model
+    base_url: https://api.my-llm.com/v1
+    env_key: MY_LLM_API_KEY
+    wire_api: responses
+```
+
+- `base_url` and `model` are required.
+- `env_key` names the environment variable the API key is read from.
+- `wire_api` is `responses` — the only value the Codex CLI accepts for custom
+  providers. A model catalog is generated automatically when `model_catalog`
+  is not given.
+- `token_env` optionally renames the variable injected into child processes
+  (default `TCS_PROVER_<ID>_TOKEN`).
+- `model_catalog` optionally points to a JSON model-metadata file for the
+  Responses API; omit it to have one generated for your `model` id.
+- `effort` is `pass` (default; the shared effort is forwarded unchanged) or
+  `deepseek` (apply DeepSeek's high/max normalization).
+- `fast: true` enables the ChatGPT Fast service tier for that provider; it is
+  off by default.
+
+The lookup path can be overridden with `TCS_PROVER_PROVIDERS_FILE`. Providers
+defined in `providers.yaml` and the `TCS_PROVER_CUSTOM_*` environment provider
+are all listed in the model menus, and every configured provider is also
+offered to the optional research audits.
+
+### Option C: reuse Claude Code's own gateway
+
+When Claude Code is already pointed at a compatible gateway through its
+`~/.claude/settings.json` (the file that Claude Code and Anthropic both read),
+TCS Prover reads the same file and offers that endpoint automatically — no
+extra key or base URL is needed. It is triggered when `~/.claude/settings.json`
+contains both `ANTHROPIC_BASE_URL` and `ANTHROPIC_AUTH_TOKEN` under `env`, for
+example:
+
+```json
+{
+  "env": {
+    "ANTHROPIC_BASE_URL": "https://your-gateway.example.com/v1",
+    "ANTHROPIC_AUTH_TOKEN": "sk-...",
+    "ANTHROPIC_DEFAULT_OPUS_MODEL": "your/model-id"
+  }
+}
+```
+
+When these are present, a model named **Claude Code gateway** appears in the
+**Advanced** menus. TCS Prover uses the `ANTHROPIC_DEFAULT_OPUS_MODEL` (falling
+back to the other `ANTHROPIC_DEFAULT_*_MODEL` values) as the model id, sends it
+over the OpenAI-compatible `responses` wire (the only wire the Codex CLI
+accepts for custom providers), and injects the `ANTHROPIC_AUTH_TOKEN` into the
+child process without ever placing it in process arguments. A model catalog for
+the gateway's model id is generated automatically. TCS Prover and Claude Code
+therefore share one gateway and one billing account. The token is never written
+to run artifacts, the UI, or
+`~/.codex/config.toml`.
+
 
 You can type your open problem into the text box and click “Check Statement.” The system will first revise the statement to remove ambiguities and handle corner cases, then ask you to approve or reject the revised version.
 
@@ -141,14 +249,14 @@ python3 web_ui.py statement.md --author-model gpt-5.6-terra --speed-mode standar
 | --- | --- | --- |
 | `-criticRounds N` | `2` | Maximum consecutive edited critic passes before using the latest solution; `1` to `100`. An unchanged pass accepts immediately. Rejection returns to the author and resets the count. |
 | `-thinkingHours HOURS` | `168` | Total elapsed-workflow limit; greater than `0` and at most `168`. Bounds author, critic, and final model calls. Recorded work is retained when time runs out. |
-| `-authorModel MODEL` | `gpt-6-astra` | Author model: `gpt-6-astra`, `gpt-5.6-sol`, `gpt-5.6-terra`, `gpt-5.6-luna`, or official `deepseek-v4-pro`. |
+| `-authorModel MODEL` | `gpt-6-astra` | Author model: `gpt-6-astra`, `gpt-5.6-sol`, `gpt-5.6-terra`, `gpt-5.6-luna`, `deepseek-v4-pro`, or any configured provider id. |
 | `-criticModel MODEL` | `gpt-6-astra` | Critic model; same choices as the author. |
 | `-writerModel MODEL` | `gpt-6-astra` | LaTeX writer model; same choices as the author. |
 | `-reasoningEffort LEVEL` | `ultra` | Fallback effort for all three roles: `low`, `medium`, `high`, `xhigh`, `max`, or `ultra`. |
 | `-authorEffort LEVEL` | shared effort | Override only the author effort. |
 | `-criticEffort LEVEL` | shared effort | Override only the critic effort. |
 | `-writerEffort LEVEL` | shared effort | Override only the LaTeX writer effort. |
-| `-speedMode MODE` | `fast` | `standard` for normal speed or `fast` for ChatGPT's accelerated generation. DeepSeek calls always use standard service because Fast is provider-specific. |
+| `-speedMode MODE` | `fast` | `standard` for normal speed or `fast` for ChatGPT's accelerated generation. DeepSeek and custom-provider calls always use standard service because Fast is provider-specific. |
 | `-reasoningSummary LEVEL` | `concise` | Public activity-log summaries: `none`, `concise`, or `detailed`. This never exposes private chain-of-thought. |
 | `-authorPromptFile PATH` | built-in prompt | Load a UTF-8 author prompt; it must contain exactly one `[STATEMENT]`. |
 | `-criticPromptFile PATH` | built-in prompt | Load a UTF-8 critic prompt. |
@@ -183,7 +291,7 @@ To continue from the Web UI:
 Saved run inputs and transcripts are preserved. The new job copies the selected candidate,
 role prompts, model choices, reasoning efforts, speed, critic-round maximum,
 and workflow time limit. Old saved model routes that are no longer selectable
-are migrated to the official DeepSeek model when the
+are migrated to the default model when the
 job is restored.
 
 Very old runs that predate `job-settings.json` can restore only choices visible

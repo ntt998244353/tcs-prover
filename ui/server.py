@@ -244,6 +244,7 @@ PUBLIC_GRAPH = {
         "review_model": DEFAULT_REVIEW_MODEL,
         "review_models": list(REVIEW_MODELS),
         "models": list(MODELS),
+        "model_choices": runtime.model_choices(),
         "research_audits": {**audits.default_settings(), "choices": audits.model_choices()},
         "review_reasoning_effort": DEFAULT_REVIEW_EFFORT,
         "revision_reasoning_effort": DEFAULT_REVIEW_EFFORT,
@@ -1234,16 +1235,16 @@ class App:
         }
         if include_review and review_model not in REVIEW_MODELS:
             raise ValueError(
-                "Choose Astra, Sol, Terra, Luna, or DeepSeek V4 Pro for statement "
-                "review."
+                "Choose a supported model for statement review, or add a "
+                "provider in providers.yaml or TCS_PROVER_CUSTOM_*."
             )
         if any(
             model not in MODELS
             for model in (author_model, critic_model, writer_model)
         ):
             raise ValueError(
-                "Choose Astra, Sol, Terra, Luna, or DeepSeek V4 Pro for every proof "
-                "stage."
+                "Choose a supported model for every proof stage, or add a "
+                "provider in providers.yaml or TCS_PROVER_CUSTOM_*."
             )
         efforts = [author_effort, critic_effort, writer_effort]
         if include_review:
@@ -2868,7 +2869,7 @@ def valid_saved_audit_reports(run_dir, source):
         effort = runtime.chosen_effort(effort)
         audit_effort = (
             runtime.effective_effort(model, "high")
-            if runtime.is_deepseek_model(model)
+            if runtime.provider_of(model)["effort_mode"] == "deepseek"
             else runtime.effective_effort(model, effort)
         )
         instructions = runtime.text(source["critic_prompt"])
@@ -3543,7 +3544,33 @@ class Server(ThreadingHTTPServer):
                 )
         # Only the unguessable launch URL can create this server's session.
         self.token = secrets.token_urlsafe(32)
-        self.origin = f"http://{HOST}:{self.server_port}"
+        # ThreadingHTTPServer records the real bound address, so a custom
+        # --host or an OS-assigned port (--port 0) still yields a correct
+        # launch URL and Host check.
+        bound_host = self.server_address[0]
+        self.origin = f"http://{self.browsable_host(bound_host)}:{self.server_port}"
+
+    @staticmethod
+    def browsable_host(host):
+        """Return a loopback address a browser can open for a wildcard bind."""
+
+        if host in {"0.0.0.0", "::", ""}:
+            return HOST
+        return host
+
+    def trusted_hosts(self):
+        """Return the authority values accepted in the Host request header."""
+
+        bound_host = self.server_address[0]
+        authority = f"{self.browsable_host(bound_host)}:{self.server_port}"
+        hosts = {authority}
+        if bound_host in {"0.0.0.0", "::", ""}:
+            # A wildcard bind is reachable through any local address.
+            hosts.update({
+                f"{HOST}:{self.server_port}",
+                f"localhost:{self.server_port}",
+            })
+        return hosts
 
     def get_job(self, run_id):
         """Return one exact job; tests may use their fixed single app."""
@@ -4199,7 +4226,7 @@ class Handler(BaseHTTPRequestHandler):
     def authorized(self):
         """Accept only this exact local origin and its secret request header."""
 
-        if self.headers.get("Host") != f"{HOST}:{self.server.server_port}":
+        if self.headers.get("Host") not in self.server.trusted_hosts():
             return False
         origin = self.headers.get("Origin")
         if origin and origin != self.server.origin:
@@ -4213,7 +4240,7 @@ class Handler(BaseHTTPRequestHandler):
         request = urlsplit(self.path)
         query = parse_qs(request.query)
         run_id = (query.get("job") or [""])[0]
-        if self.headers.get("Host") != f"{HOST}:{self.server.server_port}":
+        if self.headers.get("Host") not in self.server.trusted_hosts():
             return self.send({"error": "Untrusted local host."}, status=403)
         if request.path in {"/download-tex", "/download-pdf"}:
             if not self.authorized():

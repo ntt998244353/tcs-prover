@@ -78,7 +78,7 @@ def review_worker_main(argv):
 
     runtime.configure_standard_streams()
     parser = argparse.ArgumentParser(description="Internal statement-review worker")
-    parser.add_argument("--review-model", choices=runtime.MODELS, default=runtime.REVIEW_MODEL)
+    parser.add_argument("--review-model", default=runtime.REVIEW_MODEL)
     parser.add_argument("--review-effort", choices=runtime.EFFORTS, default=runtime.REVIEW_EFFORT)
     parser.add_argument("--speed", choices=runtime.SPEEDS, default=runtime.DEFAULT_SPEED)
     parser.add_argument("--reasoning-summary", choices=runtime.REASONING_SUMMARIES, default=runtime.DEFAULT_REASONING_SUMMARY)
