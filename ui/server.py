@@ -8439,10 +8439,14 @@ class App:
             changed = [key for key in tracked if merged.get(key) != state.get(key)]
             old_author_harness = None
             new_author_harness = None
+            old_author_kind = None
+            new_author_kind = None
             if state.get("goalThreadId") and "authorModel" in changed:
                 try:
                     old_author_harness = providers.harness(state.get("authorModel"))
                     new_author_harness = providers.harness(merged.get("authorModel"))
+                    old_author_kind = providers.provider_kind(state.get("authorModel"))
+                    new_author_kind = providers.provider_kind(merged.get("authorModel"))
                 except (providers.ProviderError, TypeError, ValueError):
                     pass
 
@@ -8471,6 +8475,9 @@ class App:
                         f"{providers.PROVIDER_LABELS[new_author_harness]}; resuming will start a new conversation "
                         "using the saved run files."
                     )
+                elif (old_author_harness == providers.CODEX and new_author_harness == providers.CODEX
+                      and old_author_kind and new_author_kind and old_author_kind != new_author_kind):
+                    summary_text += " The saved Codex conversation will be carried over automatically on resume."
                 self.add_trace({
                     "kind": "status",
                     "stage": state["stage"] or "solve",

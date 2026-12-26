@@ -27,7 +27,7 @@ import threading
 import time
 import uuid
 from retrieval import runtime as retrieval_runtime
-from runner import agy_cli, claude_cli, confinement, proof_handoff, providers, records
+from runner import agy_cli, claude_cli, confinement, proof_handoff, providers, records, zstd_decode
 from runner import prompt_catalog
 from runner import team as team_module
 from collections import deque
@@ -1293,6 +1293,278 @@ def api_codex_home(workspace=None):
     except OSError as exc:
         # A full disk or a busy file system: tried again like any failed call.
         raise Error(f"Cannot prepare the private Codex home for API models: {exc}") from exc
+
+
+_ROLLOUT_SEGMENT_RE = re.compile(
+    r"rollout-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-([0-9a-f-]{36})(?:_([0-9a-f-]{36}))?\.jsonl(?:\.zst)?\Z"
+)
+
+
+def _encrypted_content_failure(error):
+    """Whether an endpoint rejected foreign encrypted reasoning/compaction blobs from another account."""
+
+    if isinstance(error, CLIUnavailable):
+        return False
+    lower = str(error or "").lower()
+    if "invalid_encrypted_content" in lower:
+        return True
+    if "encrypted_content" in lower or "encrypted content" in lower:
+        return any(word in lower for word in (
+            "verif", "decrypt", "invalid", "corrupt", "organization", "mismatch", "400", "bad request",
+        ))
+    return False
+
+
+def _read_rollout_bytes(path):
+    data = path.read_bytes()
+    return zstd_decode.decompress(data) if str(path).endswith(".zst") else data
+
+
+def _order_codex_rollout_files(files):
+    """Order rollout files so every parent segment precedes any paginated child segment referencing it."""
+
+    entries = []
+    by_seg = {}
+    for src_path, rel in files:
+        match = _ROLLOUT_SEGMENT_RE.match(src_path.name)
+        seg_id = (match.group(2) or match.group(1)) if match else None
+        is_root = bool(match and match.group(2) is None)
+        parent_seg = None
+        try:
+            raw = _read_rollout_bytes(src_path)
+            first_nl = raw.find(b"\n")
+            first_line = raw[:first_nl] if first_nl >= 0 else raw
+            meta = json.loads(first_line.decode("utf-8"))
+            payload = meta.get("payload") if isinstance(meta, dict) and meta.get("type") == "session_meta" else None
+            hb = payload.get("history_base") if isinstance(payload, dict) else None
+            if isinstance(hb, dict) and isinstance(hb.get("thread_id"), str):
+                parent_seg = hb["thread_id"]
+        except (OSError, ValueError, UnicodeError, zstd_decode.ZstdError):
+            pass
+        entry = (src_path, rel, seg_id, parent_seg, 0 if is_root else 1)
+        entries.append(entry)
+        if seg_id and seg_id not in by_seg:
+            by_seg[seg_id] = entry
+
+    entries.sort(key=lambda item: (item[4], item[1]))
+    ordered, visited, visiting = [], set(), set()
+
+    def visit(entry):
+        key = entry[1]
+        if key in visited or key in visiting:
+            return
+        visiting.add(key)
+        parent = entry[3]
+        if parent and parent in by_seg and by_seg[parent][1] != key:
+            visit(by_seg[parent])
+        visiting.discard(key)
+        visited.add(key)
+        ordered.append((entry[0], entry[1]))
+
+    for entry in entries:
+        visit(entry)
+    return ordered
+
+
+def _atomic_write_rollout_bytes(dest, data):
+    """Atomically write exact rollout bytes with owner-only (0o600) permissions."""
+
+    dest = Path(dest)
+    dest.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            "wb", delete=False, dir=dest.parent, prefix=f".{dest.name}.", suffix=".tmp",
+        ) as stream:
+            temporary = Path(stream.name)
+            try:
+                os.fchmod(stream.fileno(), 0o600)
+            except (AttributeError, OSError):
+                pass
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, dest)
+    finally:
+        if temporary is not None and temporary.exists():
+            try:
+                temporary.unlink()
+            except OSError:
+                pass
+
+
+def _migrate_codex_rollout_files(files, target_home, target_provider, *, drop_encrypted=False, preserve_mtime=True):
+    """Copy or rewrite Codex rollout files into ``target_home`` for ``target_provider``.
+
+    Never copies auth.json or config.toml, strips account/user IDs from session_meta,
+    updates model_provider and thread_settings.model_provider_id, and recomputes
+    paginated history_base byte offsets (and ordinals when encrypted items are stripped).
+    Returns (written_files, stripped_encrypted_items).
+    """
+
+    target_home = Path(target_home)
+    ordered = _order_codex_rollout_files(files)
+    seg_info = {}
+    written = 0
+    stripped = 0
+
+    for src_path, rel in ordered:
+        if src_path.is_symlink() or not src_path.is_file():
+            continue
+        stat_info = src_path.stat()
+        was_zst = rel.endswith(".zst")
+        clean_rel = rel[:-4] if was_zst else rel
+        dest = target_home / "sessions" / clean_rel
+        for parent in reversed(dest.relative_to(target_home).parents):
+            if str(parent) != ".":
+                (target_home / parent).mkdir(mode=0o700, exist_ok=True)
+        match = _ROLLOUT_SEGMENT_RE.match(src_path.name)
+        raw = _read_rollout_bytes(src_path)
+        if not match:
+            _atomic_write_rollout_bytes(dest, raw)
+            if preserve_mtime:
+                os.utime(dest, ns=(stat_info.st_atime_ns, stat_info.st_mtime_ns))
+            written += 1
+            continue
+
+        seg_id = match.group(2) or match.group(1)
+        raw_lines = raw.splitlines(keepends=True)
+        old_off = 0
+        new_off = 0
+        dropped_here = 0
+        ancestor_dropped = 0
+        omap = {0: 0}
+        dmap = {0: 0}
+        out_chunks = []
+
+        for raw_ln in raw_lines:
+            old_off += len(raw_ln)
+            obj = json.loads(raw_ln.decode("utf-8"))
+            kind = obj.get("type")
+            payload = obj.get("payload")
+            drop_line = False
+            if kind == "session_meta" and isinstance(payload, dict):
+                payload["model_provider"] = target_provider
+                payload["account_scoped"] = False
+                payload.pop("creator_account_id", None)
+                payload.pop("creator_user_id", None)
+                hb = payload.get("history_base")
+                if isinstance(hb, dict):
+                    pseg = hb.get("thread_id")
+                    old_hb_off = hb.get("end_byte_offset")
+                    old_hb_ord = hb.get("end_ordinal_exclusive")
+                    if pseg in seg_info and old_hb_off in seg_info[pseg]["omap"]:
+                        ancestor_dropped = seg_info[pseg]["anc_dropped"] + seg_info[pseg]["dmap"][old_hb_off]
+                        hb["end_byte_offset"] = seg_info[pseg]["omap"][old_hb_off]
+                        if isinstance(old_hb_ord, int):
+                            hb["end_ordinal_exclusive"] = max(0, old_hb_ord - ancestor_dropped)
+            elif kind == "event_msg" and isinstance(payload, dict):
+                ts = payload.get("thread_settings")
+                if isinstance(ts, dict) and "model_provider_id" in ts:
+                    ts["model_provider_id"] = target_provider
+            elif drop_encrypted and kind == "response_item" and isinstance(payload, dict):
+                if payload.get("type") == "reasoning" and payload.get("encrypted_content"):
+                    drop_line = True
+                    stripped += 1
+            elif drop_encrypted and kind == "compacted" and isinstance(payload, dict):
+                rh = payload.get("replacement_history")
+                if isinstance(rh, list):
+                    new_rh = []
+                    for item in rh:
+                        if (isinstance(item, dict) and item.get("type") in ("reasoning", "compaction")
+                                and item.get("encrypted_content")):
+                            stripped += 1
+                            if item.get("type") == "compaction":
+                                msg_txt = payload.get("message")
+                                if isinstance(msg_txt, str) and msg_txt.strip():
+                                    new_rh.append({
+                                        "type": "message",
+                                        "role": "assistant",
+                                        "content": [{"type": "output_text", "text": msg_txt}],
+                                    })
+                            continue
+                        new_rh.append(item)
+                    payload["replacement_history"] = new_rh
+
+            if drop_line:
+                dropped_here += 1
+            else:
+                encoded = (json.dumps(obj, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
+                out_chunks.append(encoded)
+                new_off += len(encoded)
+            omap[old_off] = new_off
+            dmap[old_off] = dropped_here
+
+        _atomic_write_rollout_bytes(dest, b"".join(out_chunks))
+        if was_zst and src_path.resolve() == (target_home / "sessions" / rel).resolve():
+            try:
+                src_path.unlink()
+            except OSError:
+                pass
+        if preserve_mtime:
+            try:
+                os.utime(dest, ns=(stat_info.st_atime_ns, stat_info.st_mtime_ns))
+            except OSError:
+                pass
+        seg_info[seg_id] = {"omap": omap, "dmap": dmap, "anc_dropped": ancestor_dropped}
+        written += 1
+
+    return written, stripped
+
+
+def sync_codex_author_session(thread_id, *, directory, api_model, inherited_env=None, emit=None):
+    """Synchronize one Codex thread's rollout files between the user's CODEX_HOME and this workspace's
+    isolated API CODEX_HOME so switching Official Codex <-> Custom OpenAI-compatible API preserves the
+    conversation without ever sharing auth.json or config.toml."""
+
+    if not _codex_session_id(thread_id):
+        return False
+    thread_id = str(thread_id).strip().lower()
+    user_home = codex_home_folder(inherited_env)
+    api_home = api_codex_home(directory) if api_model else api_codex_home_path(directory)
+    target_home = api_home if api_model else user_home
+    source_home = user_home if api_model else api_home
+    try:
+        if not source_home.is_dir() or os.path.realpath(source_home) == os.path.realpath(target_home):
+            return False
+        src_files = records.codex_session_files(source_home, thread_id)
+        if not src_files:
+            return False
+        dst_files = records.codex_session_files(target_home, thread_id) if target_home.is_dir() else []
+        if dst_files:
+            src_mtime = max(p.stat().st_mtime_ns for p, _ in src_files)
+            dst_mtime = max(p.stat().st_mtime_ns for p, _ in dst_files)
+            if len(src_files) <= len(dst_files) and src_mtime <= dst_mtime + 1_000_000:
+                return False
+        target_provider = API_PROVIDER if api_model else OPENAI_PROVIDER
+        written, _ = _migrate_codex_rollout_files(
+            src_files, target_home, target_provider, drop_encrypted=False, preserve_mtime=True,
+        )
+        if written and callable(emit):
+            direction = "custom API connection" if api_model else "built-in Codex CLI"
+            emit("status", label="Conversation carried over", threadId=thread_id,
+                 text=f"Carried over {written} session file(s) of thread {thread_id} for the {direction} "
+                      "(credentials stay isolated).")
+        return written > 0
+    except (OSError, ValueError, UnicodeError, Error, providers.ProviderError, zstd_decode.ZstdError) as exc:
+        if callable(emit):
+            emit("diagnostic", text=f"Could not carry over saved Codex thread {thread_id} across homes ({exc}); "
+                                    "Codex will fall back if the thread is missing.")
+        return False
+
+
+def strip_codex_session_encrypted(thread_id, codex_home, target_provider):
+    """Strip foreign encrypted reasoning/compaction blobs from ``thread_id`` in ``codex_home`` in place."""
+
+    if not _codex_session_id(thread_id):
+        return 0
+    files = records.codex_session_files(codex_home, str(thread_id).strip().lower())
+    if not files:
+        return 0
+    _, stripped = _migrate_codex_rollout_files(
+        files, codex_home, target_provider, drop_encrypted=True, preserve_mtime=False,
+    )
+    return stripped
 
 
 # Codex's own databases (its thread index, logs, goals and memories, in SQLite) go on this machine's disk when its
@@ -6232,6 +6504,14 @@ def goal_session(runtime, prompt, *, prompts, settings, options, features=(),
             raise runtime.Error("The saved Codex thread ID is missing; cannot resume the same conversation."
                                 + UNAVAILABLE_THREAD_HINT)
         start_service()
+        if not policy and options.get("goal_thread_id"):
+            sync_codex_author_session(
+                options["goal_thread_id"],
+                directory=directory,
+                api_model=runtime.model_provider(model) == getattr(runtime, "API_PROVIDER", None),
+                inherited_env=os.environ,
+                emit=emit,
+            )
         sandbox = _author_sandbox(runtime, options, directory=directory, policy=policy, model=model)
         argv, child_environment, api_model = _author_app_server(
             runtime, directory=directory, policy=policy, role=retrieval_role, model=model, settings=settings,
@@ -6501,6 +6781,25 @@ def goal_session(runtime, prompt, *, prompts, settings, options, features=(),
                                 else "It stopped when the author paused.")
         else:
             pausing.set()
+            if not policy and thread and _encrypted_content_failure(failure):
+                if process:
+                    runtime.stop_process(process)
+                    process = rpc = None
+                try:
+                    stripped = strip_codex_session_encrypted(
+                        thread,
+                        codex_home_folder(child_environment),
+                        API_PROVIDER if api_model else OPENAI_PROVIDER,
+                    )
+                except (OSError, ValueError, UnicodeError, zstd_decode.ZstdError):
+                    stripped = 0
+                if stripped > 0:
+                    emit("status", label="Conversation sanitized", threadId=thread,
+                         text=f"Removed {stripped} encrypted reasoning item(s) from another provider so thread "
+                              f"{thread} can continue on this endpoint.")
+                    failure = runtime.Error(
+                        f"Sanitized {stripped} cross-provider encrypted item(s) after endpoint rejection; retrying."
+                    )
             # A model this account cannot use, or an endpoint that refuses the request: no retry helps.
             failure = settings_failure(failure, model) or failure
             limited = expired.is_set() or runtime.workflow_remaining(options) <= 0
@@ -6685,6 +6984,14 @@ def author_conversation(runtime, instruction, *, settings, options, features=(),
                 answers.append(item["text"])
 
     try:
+        if not policy and saved:
+            sync_codex_author_session(
+                saved,
+                directory=directory,
+                api_model=runtime.model_provider(model) == getattr(runtime, "API_PROVIDER", None),
+                inherited_env=os.environ,
+                emit=emit,
+            )
         sandbox = _author_sandbox(runtime, options, directory=directory, policy=policy, model=model,
                                   read_only=restricted)
         argv, child_environment, api_model = _author_app_server(
@@ -6817,6 +7124,25 @@ def author_conversation(runtime, instruction, *, settings, options, features=(),
     except (FinalError, retrieval_runtime.RetrievalPolicyError, ConversationAttemptFailed):
         raise
     except (runtime.Error, Error, OSError) as exc:
+        if not policy and (thread or saved) and _encrypted_content_failure(exc):
+            if process is not None:
+                runtime.stop_process(process)
+                process = rpc = None
+            try:
+                stripped = strip_codex_session_encrypted(
+                    thread or saved,
+                    codex_home_folder(child_environment),
+                    API_PROVIDER if api_model else OPENAI_PROVIDER,
+                )
+            except (OSError, ValueError, UnicodeError, zstd_decode.ZstdError):
+                stripped = 0
+            if stripped > 0:
+                emit("status", label="Conversation sanitized", threadId=thread or saved,
+                     text=f"Removed {stripped} encrypted reasoning item(s) from another provider so thread "
+                          f"{thread or saved} can continue on this endpoint.")
+                exc = runtime.Error(
+                    f"Sanitized {stripped} cross-provider encrypted item(s) after endpoint rejection; retrying."
+                )
         # A stalled attempt reads as its stall, not as the stopped process it caused.
         message = stalled["reason"] or str(exc) or type(exc).__name__
         raise ConversationAttemptFailed(message, retry={
