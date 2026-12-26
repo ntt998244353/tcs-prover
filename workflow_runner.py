@@ -1038,7 +1038,7 @@ def codex():
     path = shutil.which("codex") or providers.remembered_program("codex")
     if not path:
         raise CLIUnavailable("Codex CLI is not installed or is not on PATH.")
-    return path
+    return os.path.realpath(path)
 
 
 _ISOLATED_CODEX = {}
